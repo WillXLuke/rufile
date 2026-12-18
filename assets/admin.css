@@ -281,9 +281,37 @@ main {
   background: var(--bg);
 }
 
+.upload-hint {
+  margin: -0.2em 0 0.7em;
+  color: var(--muted);
+  font-size: 0.88em;
+}
+
 .panel.dragging {
   outline: 2px dashed var(--accent);
   outline-offset: 2px;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(36, 41, 47, 0.55);
+  pointer-events: none;
+}
+
+.drop-overlay-inner {
+  padding: 2em 3em;
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--text);
+  font-size: 1.15em;
+  font-weight: 600;
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.25);
 }
 
 .files {

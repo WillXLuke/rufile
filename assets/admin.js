@@ -9,6 +9,7 @@
   const $empty = document.getElementById("empty");
   const $status = document.getElementById("status");
   const $dropzone = document.getElementById("dropzone");
+  const $dropOverlay = document.getElementById("drop-overlay");
   const $uploadInput = document.getElementById("upload-input");
   const $overlay = document.getElementById("editor-overlay");
   const $editorTitle = document.getElementById("editor-title");
@@ -293,23 +294,22 @@
     return true;
   }
 
-  async function uploadFiles(fileList) {
-    const files = Array.from(fileList || []);
-    if (files.length === 0) {
+  async function uploadEntries(entries) {
+    if (entries.length === 0) {
       return;
     }
     let ok = 0;
     let failed = 0;
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      setStatus(`Uploading ${i + 1}/${files.length}: ${file.name}`);
+    for (let i = 0; i < entries.length; i++) {
+      const { file, path } = entries[i];
+      setStatus(`Uploading ${i + 1}/${entries.length}: ${path}`);
       try {
-        const target = joinPath(state.path, file.name);
+        const target = joinPath(state.path, path);
         await apiRequest(adminUrl(target), { method: "PUT", body: file });
         ok++;
       } catch (error) {
         failed++;
-        alert(`Failed to upload ${file.name}: ${error.message}`);
+        alert(`Failed to upload ${path}: ${error.message}`);
       }
     }
     await load(state.path);
@@ -317,6 +317,102 @@
       `Uploaded ${ok} file(s)` + (failed ? `, ${failed} failed` : ""),
       failed ? "error" : "ok"
     );
+  }
+
+  async function uploadFiles(fileList) {
+    const entries = Array.from(fileList || []).map((file) => ({
+      file,
+      path: file.name,
+    }));
+    await uploadEntries(entries);
+  }
+
+  function captureDropRoots(dataTransfer) {
+    const roots = [];
+    const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+    if (items.length > 0 && typeof items[0].webkitGetAsEntry === "function") {
+      for (const item of items) {
+        if (item.kind !== "file") {
+          continue;
+        }
+        const entry = item.webkitGetAsEntry();
+        if (entry) {
+          roots.push({ entry });
+        }
+      }
+      if (roots.length > 0) {
+        return roots;
+      }
+    }
+    for (const file of Array.from(dataTransfer.files || [])) {
+      roots.push({ file });
+    }
+    return roots;
+  }
+
+  function readEntry(entry, parentPath, files, dirs) {
+    return new Promise((resolve) => {
+      if (entry.isFile) {
+        entry.file(
+          (file) => {
+            files.push({ file, path: joinPath(parentPath, file.name) });
+            resolve();
+          },
+          () => resolve()
+        );
+      } else if (entry.isDirectory) {
+        const dirPath = joinPath(parentPath, entry.name);
+        dirs.push(dirPath);
+        const reader = entry.createReader();
+        const readBatch = () => {
+          reader.readEntries(
+            (children) => {
+              if (children.length === 0) {
+                resolve();
+                return;
+              }
+              Promise.all(
+                children.map((child) => readEntry(child, dirPath, files, dirs))
+              ).then(readBatch, () => resolve());
+            },
+            () => resolve()
+          );
+        };
+        readBatch();
+      } else {
+        resolve();
+      }
+    });
+  }
+
+  async function handleDrop(dataTransfer) {
+    const roots = captureDropRoots(dataTransfer);
+    if (roots.length === 0) {
+      return;
+    }
+    const files = [];
+    const dirs = [];
+    for (const root of roots) {
+      if (root.file) {
+        files.push({ file: root.file, path: root.file.name });
+      } else if (root.entry) {
+        await readEntry(root.entry, "", files, dirs);
+      }
+    }
+    if (files.length === 0 && dirs.length === 0) {
+      return;
+    }
+    setStatus("Preparing upload...");
+    // Create directories first so empty folders are preserved too. Existing
+    // folders return an error which we can safely ignore.
+    for (const dir of dirs) {
+      try {
+        await apiRequest(adminUrl(joinPath(state.path, dir)), { method: "MKCOL" });
+      } catch (_error) {
+        // folder already exists
+      }
+    }
+    await uploadEntries(files);
   }
 
   async function createFolder() {
@@ -460,25 +556,56 @@
     }
   });
 
-  ["dragenter", "dragover", "dragleave", "drop"].forEach((name) => {
-    document.addEventListener(name, (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
+  function hasFileDrag(event) {
+    return (
+      event.dataTransfer &&
+      Array.from(event.dataTransfer.types || []).includes("Files")
+    );
+  }
+
+  let dragDepth = 0;
+  document.addEventListener("dragenter", (event) => {
+    if (!hasFileDrag(event)) {
+      return;
+    }
+    event.preventDefault();
+    dragDepth++;
+    $dropOverlay.classList.remove("hidden");
   });
-  $dropzone.addEventListener("dragenter", () => $dropzone.classList.add("dragging"));
-  $dropzone.addEventListener("dragover", () => $dropzone.classList.add("dragging"));
-  $dropzone.addEventListener("dragleave", (event) => {
-    if (!event.relatedTarget || !$dropzone.contains(event.relatedTarget)) {
-      $dropzone.classList.remove("dragging");
+  document.addEventListener("dragover", (event) => {
+    if (!hasFileDrag(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    $dropOverlay.classList.remove("hidden");
+  });
+  document.addEventListener("dragleave", (event) => {
+    if (!hasFileDrag(event)) {
+      return;
+    }
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      $dropOverlay.classList.add("hidden");
     }
   });
-  $dropzone.addEventListener("drop", async (event) => {
-    $dropzone.classList.remove("dragging");
-    if (event.dataTransfer && event.dataTransfer.files) {
-      await uploadFiles(event.dataTransfer.files);
+  document.addEventListener("drop", async (event) => {
+    if (!hasFileDrag(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth = 0;
+    $dropOverlay.classList.add("hidden");
+    try {
+      await handleDrop(event.dataTransfer);
+    } catch (error) {
+      setStatus(`Upload failed: ${error.message}`, "error");
     }
   });
+
+  // Keep the old drag styling class off the table itself.
+  $dropzone.classList.remove("dragging");
 
   load("");
 })();

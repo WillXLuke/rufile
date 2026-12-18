@@ -36,6 +36,8 @@
       <div class="status" id="status" role="status"></div>
     </section>
 
+    <div class="upload-hint">Tip: drag &amp; drop files or folders anywhere on this page to upload.</div>
+
     <section class="panel" id="dropzone">
       <table class="files">
         <thead>
@@ -63,6 +65,10 @@
       </div>
       <textarea id="editor-text" spellcheck="false"></textarea>
     </div>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-inner">Drop files or folders to upload</div>
   </div>
 
   <script src="__ASSETS_PREFIX__admin.js"></script>
