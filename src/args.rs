@@ -90,6 +90,14 @@ pub fn build_cli() -> Command {
                 .value_name("rules"),
         )
         .arg(
+            Arg::new("local-auth")
+                .env("DUFS_LOCAL_AUTH")
+                .hide_env(true)
+                .long("local-auth")
+                .action(ArgAction::SetTrue)
+                .help("Use local system accounts (HTTP Basic) to guard /admin and write operations"),
+        )
+        .arg(
             Arg::new("tokengen-secret")
                 .env("DUFS_TOKENGEN_SECRET")
                 .hide_env(true)
@@ -385,6 +393,7 @@ pub struct Args {
     pub hidden: Vec<String>,
     #[serde(deserialize_with = "deserialize_access_control")]
     pub auth: AccessControl,
+    pub local_auth: bool,
     pub tokengen_secret: Option<String>,
     pub allow_all: bool,
     pub allow_upload: bool,
@@ -476,6 +485,10 @@ impl Args {
             args.auth = AccessControl::new(&rules)?;
         }
 
+        if !args.local_auth {
+            args.local_auth = matches.get_flag("local-auth");
+        }
+
         if let Some(secret) = matches.get_one::<String>("tokengen-secret") {
             args.tokengen_secret = Some(secret.clone());
         }
@@ -494,6 +507,12 @@ impl Args {
         }
         if !args.allow_delete {
             args.allow_delete = allow_all || matches.get_flag("allow-delete");
+        }
+        if args.local_auth {
+            // In local-auth mode write operations are guarded per request; the
+            // underlying handlers still need the capability flags enabled.
+            args.allow_upload = true;
+            args.allow_delete = true;
         }
         if !args.allow_search {
             args.allow_search = allow_all || matches.get_flag("allow-search");

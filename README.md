@@ -490,6 +490,45 @@ Here are some Third-party customize UI project:
 
 </details>
 
+## Local-account admin panel
+
+This fork adds a local-account authenticated admin panel.
+
+Enable it with `--local-auth` (or `DUFS_LOCAL_AUTH=true`):
+
+```sh
+dufs /downloads --bind 0.0.0.0 --port 5000 --local-auth
+```
+
+Behavior in this mode:
+
+- `GET /` and downloads are public and read-only. Visitors can browse the
+  directory listing and download files, but cannot modify anything.
+- `GET /admin` is an admin panel that supports uploading, editing, creating
+  folders/files, renaming/moving, and deleting.
+- `/admin` and all write operations (`PUT`, `PATCH`, `DELETE`, `MKCOL`, `MOVE`,
+  `COPY`, etc.) require HTTP Basic authentication against local system accounts
+  (validated against `/etc/shadow`). Any request under `/admin/...` is treated
+  as authenticated and mapped to the corresponding path in the served root.
+- The service account must be able to read `/etc/shadow`, i.e. be a member of
+  the `shadow` group (`usermod -aG shadow dufs`).
+- Password verification uses the system `libcrypt` (supporting yescrypt,
+  SHA-512, SHA-256 and other hashes); successful logins are cached in memory
+  for 5 minutes.
+
+> HTTP Basic sends credentials without transport encryption. Use TLS
+> (`--tls-cert`/`--tls-key`) or a trusted reverse proxy when serving over
+> untrusted networks.
+
+Example `/etc/default/dufs` for the packaged systemd service:
+
+```sh
+DUFS_SERVE_PATH=/downloads
+DUFS_BIND=0.0.0.0
+DUFS_PORT=5000
+DUFS_LOCAL_AUTH=true
+```
+
 ## License
 
 Copyright (c) 2022-2024 dufs-developers.

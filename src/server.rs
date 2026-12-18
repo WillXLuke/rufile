@@ -3,6 +3,7 @@
 use crate::args::{SortBy, SortOrder};
 use crate::auth::{www_authenticate, AccessControl, AccessPerm, EntryAccess, GuardedAccess};
 use crate::error::DufsErrorCode;
+use crate::local_auth;
 use crate::http_utils::{body_full, drain_or_close_body, IncomingStream, LengthLimitedStream};
 use crate::noscript::{detect_noscript, generate_noscript_html};
 use crate::utils::{
@@ -62,6 +63,10 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 const INDEX_CSS: &str = include_str!("../assets/index.css");
 const INDEX_JS: &str = include_str!("../assets/index.js");
 const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
+const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+const ADMIN_CSS: &str = include_str!("../assets/admin.css");
+const ADMIN_JS: &str = include_str!("../assets/admin.js");
+const ADMIN_PATH: &str = "admin";
 const INDEX_NAME: &str = "index.html";
 const BUF_SIZE: usize = 65536;
 const HEALTH_CHECK_PATH: &str = "__dufs__/health";
@@ -191,6 +196,7 @@ impl Server {
                 return Ok(res);
             }
         };
+        let mut relative_path = relative_path;
 
         if (method == Method::GET || method == Method::HEAD)
             && self
@@ -198,6 +204,66 @@ impl Server {
                 .await?
         {
             return Ok(res);
+        }
+
+        let mut local_auth_user: Option<String> = None;
+        let mut local_auth_readwrite = false;
+        if self.args.local_auth {
+            let authorization = headers.get(AUTHORIZATION);
+            let admin_rest = if relative_path == ADMIN_PATH {
+                Some(String::new())
+            } else {
+                relative_path
+                    .strip_prefix(&format!("{ADMIN_PATH}/"))
+                    .map(|v| v.to_string())
+            };
+            let is_mutating = !matches!(
+                method,
+                Method::GET | Method::HEAD | Method::OPTIONS
+            ) && !matches!(method.as_str(), "PROPFIND" | "CHECKAUTH" | "LOGOUT");
+
+            if let Some(rest) = admin_rest {
+                // The admin panel and all admin-prefixed operations always
+                // require local-account HTTP Basic credentials.
+                match local_auth::authenticate(authorization).await {
+                    Some(user) => {
+                        local_auth_user = Some(user);
+                        local_auth_readwrite = true;
+                        if rest.is_empty() {
+                            if method == Method::GET || method == Method::HEAD {
+                                let username = local_auth_user.as_deref().unwrap_or_default();
+                                self.handle_admin_panel(
+                                    username,
+                                    method == Method::HEAD,
+                                    &mut res,
+                                )
+                                .await?;
+                                return Ok(res);
+                            }
+                            DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                            return Ok(res);
+                        }
+                        relative_path = rest;
+                    }
+                    None => {
+                        local_auth::challenge_basic(&mut res)?;
+                        return Ok(res);
+                    }
+                }
+            } else if is_mutating {
+                // Uploads, deletes, moves and other writes require authenticating
+                // against a local account even outside /admin.
+                match local_auth::authenticate(authorization).await {
+                    Some(user) => {
+                        local_auth_user = Some(user);
+                        local_auth_readwrite = true;
+                    }
+                    None => {
+                        local_auth::challenge_basic(&mut res)?;
+                        return Ok(res);
+                    }
+                }
+            }
         }
 
         let user_agent = headers
@@ -222,20 +288,33 @@ impl Server {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
 
-        let (user, access_paths, via_token, stale) = self
-            .args
-            .auth
-            .guard(
-                &relative_path,
-                &method,
-                &request_target,
-                authorization,
-                query_params.get("token"),
-                is_microsoft_webdav,
-                &self.args.serve_path,
-                self.args.set.digest_auth_timeout,
+        let (user, access_paths, via_token, stale) = if self.args.local_auth {
+            let perm = if local_auth_readwrite {
+                AccessPerm::ReadWrite
+            } else {
+                AccessPerm::ReadOnly
+            };
+            (
+                local_auth_user,
+                Some(GuardedAccess::new(perm)),
+                false,
+                false,
             )
-            .await;
+        } else {
+            self.args
+                .auth
+                .guard(
+                    &relative_path,
+                    &method,
+                    &request_target,
+                    authorization,
+                    query_params.get("token"),
+                    is_microsoft_webdav,
+                    &self.args.serve_path,
+                    self.args.set.digest_auth_timeout,
+                )
+                .await
+        };
 
         let (user, access_paths) = match (user, access_paths) {
             (None, None) => {
@@ -1120,6 +1199,28 @@ impl Server {
                             *res.body_mut() = body_full(FAVICON_ICO);
                         }
                     }
+                    "admin.js" => {
+                        res.headers_mut().insert(
+                            "content-type",
+                            HeaderValue::from_static("application/javascript; charset=UTF-8"),
+                        );
+                        res.headers_mut()
+                            .typed_insert(ContentLength(ADMIN_JS.len() as u64));
+                        if !head_only {
+                            *res.body_mut() = body_full(ADMIN_JS);
+                        }
+                    }
+                    "admin.css" => {
+                        res.headers_mut().insert(
+                            "content-type",
+                            HeaderValue::from_static("text/css; charset=UTF-8"),
+                        );
+                        res.headers_mut()
+                            .typed_insert(ContentLength(ADMIN_CSS.len() as u64));
+                        if !head_only {
+                            *res.body_mut() = body_full(ADMIN_CSS);
+                        }
+                    }
                     _ => {
                         status_not_found(res);
                     }
@@ -1127,7 +1228,11 @@ impl Server {
             }
             res.headers_mut().insert(
                 "cache-control",
-                HeaderValue::from_static("public, max-age=31536000, immutable"),
+                if name.starts_with("admin.") {
+                    HeaderValue::from_static("no-store")
+                } else {
+                    HeaderValue::from_static("public, max-age=31536000, immutable")
+                },
             );
             res.headers_mut().insert(
                 "x-content-type-options",
@@ -1735,9 +1840,40 @@ impl Server {
         Ok(())
     }
 
+    async fn handle_admin_panel(
+        &self,
+        user: &str,
+        head_only: bool,
+        res: &mut Response,
+    ) -> Result<()> {
+        let output = self
+            .render_html(ADMIN_HTML)
+            .replace("__ADMIN_USER__", &escape_str_pcdata(user));
+        res.headers_mut()
+            .typed_insert(ContentType::from(mime_guess::mime::TEXT_HTML_UTF_8));
+        res.headers_mut()
+            .typed_insert(ContentLength(output.len() as u64));
+        res.headers_mut().insert(
+            "cache-control",
+            HeaderValue::from_static("no-store"),
+        );
+        res.headers_mut().insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        if head_only {
+            return Ok(());
+        }
+        *res.body_mut() = body_full(output);
+        Ok(())
+    }
+
     fn auth_reject(&self, res: &mut Response, stale: bool) -> Result<()> {
         set_webdav_headers(res);
 
+        if self.args.local_auth {
+            return local_auth::challenge_basic(res);
+        }
         www_authenticate(res, &self.args, stale)?;
         *res.status_mut() = StatusCode::UNAUTHORIZED;
         Ok(())

@@ -1,0 +1,478 @@
+(function () {
+  "use strict";
+
+  const baseMeta = document.querySelector('meta[name="dufs-base"]');
+  const BASE = baseMeta ? baseMeta.content : "/";
+  const ADMIN_BASE = BASE + "admin";
+  const $crumbs = document.getElementById("crumbs");
+  const $list = document.getElementById("list");
+  const $empty = document.getElementById("empty");
+  const $status = document.getElementById("status");
+  const $dropzone = document.getElementById("dropzone");
+  const $uploadInput = document.getElementById("upload-input");
+  const $overlay = document.getElementById("editor-overlay");
+  const $editorTitle = document.getElementById("editor-title");
+  const $editorText = document.getElementById("editor-text");
+
+  let state = { path: "", entries: [] };
+  let editPath = null;
+
+  const ICON_DIR = `<svg width="16" height="16" viewBox="0 0 14 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M13 4H7V3c0-.66-.31-1-1-1H1c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1V5c0-.55-.45-1-1-1zM6 4H1V3h5v1z"/></svg>`;
+  const ICON_LINK = `<svg width="16" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8.5 1H1c-.55 0-1 .45-1 1v12c0 .55.45 1 1 1h10c.55 0 1-.45 1-1V4.5L8.5 1zM11 14H1V2h7l3 3v9z"/></svg>`;
+  const ICON_FILE = `<svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M6 5H2V4h4v1zM2 8h7V7H2v1zm0 2h7V9H2v1zm0 2h7v-1H2v1zm10-7.5V14c0 .55-.45 1-1 1H1c-.55 0-1-.45-1-1V2c0-.55.45-1 1-1h7.5L12 4.5zM11 5L8 2H1v12h10V5z"/></svg>`;
+
+  function encodePath(path) {
+    return path
+      .split("/")
+      .filter((part) => part.length > 0)
+      .map(encodeURIComponent)
+      .join("/");
+  }
+
+  function joinPath(dir, name) {
+    return dir ? `${dir}/${name}` : name;
+  }
+
+  function publicUrl(path, isDir) {
+    const encoded = encodePath(path);
+    let url = BASE + encoded;
+    if (isDir && encoded) {
+      url += "/";
+    }
+    return url;
+  }
+
+  function adminUrl(path) {
+    const encoded = encodePath(path);
+    return `${ADMIN_BASE}${encoded ? "/" + encoded : ""}`;
+  }
+
+  function dirListingUrl(path) {
+    const encoded = encodePath(path);
+    return `${BASE}${encoded ? encoded + "/" : ""}?json`;
+  }
+
+  function setStatus(message, kind) {
+    $status.textContent = message || "";
+    $status.className = "status" + (kind ? ` ${kind}` : "");
+  }
+
+  function isDirEntry(entry) {
+    return entry.path_type === "Dir" || entry.path_type === "SymlinkDir";
+  }
+
+  function formatSize(size) {
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let value = Number(size) || 0;
+    let index = 0;
+    while (value >= 1024 && index < units.length - 1) {
+      value /= 1024;
+      index++;
+    }
+    if (index === 0) {
+      return `${value} ${units[index]}`;
+    }
+    return `${value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)} ${units[index]}`;
+  }
+
+  function formatMtime(mtime) {
+    if (!mtime) {
+      return "";
+    }
+    const date = new Date(mtime);
+    if (Number.isNaN(date.getTime())) {
+      return "";
+    }
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+      date.getHours()
+    )}:${pad(date.getMinutes())}`;
+  }
+
+  function makeButton(text, className, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = text;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function renderCrumbs() {
+    $crumbs.textContent = "";
+    const parts = state.path ? state.path.split("/") : [];
+
+    const rootLink = document.createElement("a");
+    rootLink.href = "#";
+    rootLink.textContent = "Root";
+    rootLink.addEventListener("click", (event) => {
+      event.preventDefault();
+      load("");
+    });
+    $crumbs.appendChild(rootLink);
+
+    let accumulated = "";
+    for (const part of parts) {
+      const sep = document.createElement("span");
+      sep.className = "sep";
+      sep.textContent = "/";
+      $crumbs.appendChild(sep);
+      accumulated = joinPath(accumulated, part);
+      const target = accumulated;
+      const link = document.createElement("a");
+      link.href = "#";
+      link.textContent = part;
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        load(target);
+      });
+      $crumbs.appendChild(link);
+    }
+  }
+
+  function renderList() {
+    $list.textContent = "";
+    const entries = [...state.entries].sort((a, b) => {
+      const dirA = isDirEntry(a) ? 0 : 1;
+      const dirB = isDirEntry(b) ? 0 : 1;
+      if (dirA !== dirB) {
+        return dirA - dirB;
+      }
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+
+    if (entries.length === 0) {
+      $empty.classList.remove("hidden");
+      return;
+    }
+    $empty.classList.add("hidden");
+
+    for (const entry of entries) {
+      const dir = isDirEntry(entry);
+      const fullPath = joinPath(state.path, entry.name);
+      const tr = document.createElement("tr");
+
+      const nameTd = document.createElement("td");
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "name-cell";
+      const icon = document.createElement("span");
+      icon.className = "icon";
+      if (entry.path_type === "SymlinkDir" || entry.path_type === "SymlinkFile") {
+        icon.innerHTML = ICON_LINK;
+      } else if (dir) {
+        icon.innerHTML = ICON_DIR;
+      } else {
+        icon.innerHTML = ICON_FILE;
+      }
+      nameWrap.appendChild(icon);
+
+      if (dir) {
+        const link = document.createElement("a");
+        link.href = "#";
+        link.textContent = entry.name;
+        link.title = "Open folder";
+        link.addEventListener("click", (event) => {
+          event.preventDefault();
+          load(fullPath);
+        });
+        nameWrap.appendChild(link);
+      } else {
+        const link = document.createElement("a");
+        link.href = publicUrl(fullPath, false);
+        link.textContent = entry.name;
+        link.title = "Download file";
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.download = entry.name;
+        nameWrap.appendChild(link);
+      }
+      nameTd.appendChild(nameWrap);
+      tr.appendChild(nameTd);
+
+      const mtimeTd = document.createElement("td");
+      mtimeTd.className = "mtime";
+      mtimeTd.textContent = formatMtime(entry.mtime);
+      tr.appendChild(mtimeTd);
+
+      const sizeTd = document.createElement("td");
+      sizeTd.className = "size";
+      sizeTd.textContent = dir ? "--" : formatSize(entry.size);
+      tr.appendChild(sizeTd);
+
+      const actionsTd = document.createElement("td");
+      const actions = document.createElement("div");
+      actions.className = "actions";
+
+      if (!dir) {
+        const download = document.createElement("a");
+        download.className = "btn small";
+        download.href = publicUrl(fullPath, false);
+        download.target = "_blank";
+        download.rel = "noopener";
+        download.download = entry.name;
+        download.textContent = "Download";
+        actions.appendChild(download);
+
+        actions.appendChild(
+          makeButton("Edit", "btn small", () => openEditor(fullPath))
+        );
+      }
+      actions.appendChild(
+        makeButton("Rename", "btn small", () => renameEntry(entry, fullPath))
+      );
+      actions.appendChild(
+        makeButton("Delete", "btn small danger", () => deleteEntry(entry, fullPath))
+      );
+
+      actionsTd.appendChild(actions);
+      tr.appendChild(actionsTd);
+      $list.appendChild(tr);
+    }
+  }
+
+  function fetchUrl(url) {
+    // Resolve against the clean origin so a page opened via a URL containing
+    // credentials (user:pass@host) can still issue fetch requests.
+    return new URL(url, window.location.origin).href;
+  }
+
+  async function load(path) {
+    setStatus("Loading...");
+    try {
+      const res = await fetch(fetchUrl(dirListingUrl(path)), { cache: "no-store" });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      state = { path, entries: Array.isArray(data.paths) ? data.paths : [] };
+      renderCrumbs();
+      renderList();
+      setStatus("");
+    } catch (error) {
+      setStatus(`Failed to load folder: ${error.message}`, "error");
+    }
+  }
+
+  async function apiRequest(url, options) {
+    const res = await fetch(
+      fetchUrl(url),
+      Object.assign({ credentials: "same-origin" }, options || {})
+    );
+    if (res.status === 401) {
+      alert("Authentication required. Reload /admin to sign in again.");
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) {
+      let message = `HTTP ${res.status} ${res.statusText}`;
+      try {
+        const body = await res.json();
+        if (body && body.error) {
+          message = body.error;
+        }
+      } catch (_error) {
+        // not JSON
+      }
+      throw new Error(message);
+    }
+    return res;
+  }
+
+  function validName(name) {
+    if (!name || !name.trim()) {
+      return false;
+    }
+    if (name === "." || name === ".." || name.includes("/") || name.includes("\0")) {
+      return false;
+    }
+    return true;
+  }
+
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) {
+      return;
+    }
+    let ok = 0;
+    let failed = 0;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      setStatus(`Uploading ${i + 1}/${files.length}: ${file.name}`);
+      try {
+        const target = joinPath(state.path, file.name);
+        await apiRequest(adminUrl(target), { method: "PUT", body: file });
+        ok++;
+      } catch (error) {
+        failed++;
+        alert(`Failed to upload ${file.name}: ${error.message}`);
+      }
+    }
+    await load(state.path);
+    setStatus(
+      `Uploaded ${ok} file(s)` + (failed ? `, ${failed} failed` : ""),
+      failed ? "error" : "ok"
+    );
+  }
+
+  async function createFolder() {
+    const name = prompt("Folder name");
+    if (name === null) {
+      return;
+    }
+    if (!validName(name)) {
+      alert("Invalid folder name");
+      return;
+    }
+    try {
+      await apiRequest(adminUrl(joinPath(state.path, name)), { method: "MKCOL" });
+      await load(state.path);
+      setStatus(`Created folder \`${name}\``, "ok");
+    } catch (error) {
+      alert(`Failed to create folder: ${error.message}`);
+    }
+  }
+
+  async function createFile() {
+    const name = prompt("File name");
+    if (name === null) {
+      return;
+    }
+    if (!validName(name)) {
+      alert("Invalid file name");
+      return;
+    }
+    const target = joinPath(state.path, name);
+    try {
+      await apiRequest(adminUrl(target), { method: "PUT", body: "" });
+      await load(state.path);
+      await openEditor(target);
+    } catch (error) {
+      alert(`Failed to create file: ${error.message}`);
+    }
+  }
+
+  async function renameEntry(entry, oldPath) {
+    const input = prompt("New path (relative to server root)", `/${oldPath}`);
+    if (input === null) {
+      return;
+    }
+    const newPath = input.trim().replace(/^\/+/, "");
+    if (!newPath || newPath === oldPath) {
+      return;
+    }
+    const destination = window.location.origin + publicUrl(newPath, false);
+    try {
+      await apiRequest(adminUrl(oldPath), {
+        method: "MOVE",
+        headers: { Destination: destination },
+      });
+      await load(state.path);
+      setStatus(`Renamed \`${entry.name}\``, "ok");
+    } catch (error) {
+      alert(`Failed to rename: ${error.message}`);
+    }
+  }
+
+  async function deleteEntry(entry, fullPath) {
+    if (!confirm(`Delete \`${entry.name}\`?`)) {
+      return;
+    }
+    try {
+      await apiRequest(adminUrl(fullPath), { method: "DELETE" });
+      await load(state.path);
+      setStatus(`Deleted \`${entry.name}\``, "ok");
+    } catch (error) {
+      alert(`Failed to delete: ${error.message}`);
+    }
+  }
+
+  async function openEditor(path) {
+    setStatus("Opening file...");
+    try {
+      const res = await fetch(fetchUrl(publicUrl(path, false)), { cache: "no-store" });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const buffer = await res.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (bytes.includes(0)) {
+        setStatus("");
+        alert("This looks like a binary file and cannot be edited as text.");
+        return;
+      }
+      const text = new TextDecoder("utf-8").decode(bytes);
+      editPath = path;
+      $editorTitle.textContent = `Edit: /${path}`;
+      $editorText.value = text;
+      $overlay.classList.remove("hidden");
+      setStatus("");
+    } catch (error) {
+      setStatus("");
+      alert(`Failed to open file: ${error.message}`);
+    }
+  }
+
+  async function saveEditor() {
+    if (!editPath) {
+      return;
+    }
+    try {
+      await apiRequest(adminUrl(editPath), {
+        method: "PUT",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: $editorText.value,
+      });
+      $overlay.classList.add("hidden");
+      editPath = null;
+      await load(state.path);
+      setStatus("Saved changes", "ok");
+    } catch (error) {
+      alert(`Failed to save: ${error.message}`);
+    }
+  }
+
+  function closeEditor() {
+    $overlay.classList.add("hidden");
+    editPath = null;
+    $editorText.value = "";
+  }
+
+  document.getElementById("btn-upload").addEventListener("click", () => {
+    $uploadInput.click();
+  });
+  $uploadInput.addEventListener("change", async () => {
+    await uploadFiles($uploadInput.files);
+    $uploadInput.value = "";
+  });
+  document.getElementById("btn-new-folder").addEventListener("click", createFolder);
+  document.getElementById("btn-new-file").addEventListener("click", createFile);
+  document.getElementById("btn-refresh").addEventListener("click", () => load(state.path));
+  document.getElementById("editor-save").addEventListener("click", saveEditor);
+  document.getElementById("editor-cancel").addEventListener("click", closeEditor);
+  $editorText.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeEditor();
+    }
+  });
+
+  ["dragenter", "dragover", "dragleave", "drop"].forEach((name) => {
+    document.addEventListener(name, (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  });
+  $dropzone.addEventListener("dragenter", () => $dropzone.classList.add("dragging"));
+  $dropzone.addEventListener("dragover", () => $dropzone.classList.add("dragging"));
+  $dropzone.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget || !$dropzone.contains(event.relatedTarget)) {
+      $dropzone.classList.remove("dragging");
+    }
+  });
+  $dropzone.addEventListener("drop", async (event) => {
+    $dropzone.classList.remove("dragging");
+    if (event.dataTransfer && event.dataTransfer.files) {
+      await uploadFiles(event.dataTransfer.files);
+    }
+  });
+
+  load("");
+})();

@@ -2,6 +2,7 @@ mod args;
 mod auth;
 mod error;
 mod http_logger;
+mod local_auth;
 mod http_utils;
 mod logger;
 mod noscript;
