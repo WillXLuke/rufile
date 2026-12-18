@@ -20,6 +20,79 @@ Dufs is a distinctive utility file server that supports static serving, uploadin
 - Support webdav
 - Easy to use with curl
 
+## Fork modifications
+
+This fork is based on dufs 0.47.2 and adds a local-account authenticated admin
+panel while keeping the public side read-only and passwordless.
+
+| Public page (read-only) | Login page | Admin panel |
+| --- | --- | --- |
+| ![Public page](docs/screenshots/public-page.png) | ![Login page](docs/screenshots/login-page.png) | ![Admin panel](docs/screenshots/admin-panel.png) |
+
+### What was added
+
+- **Read-only public site**: `GET /` lists files and allows downloads without
+  authentication. Upload, delete, move and other write operations are rejected
+  for anonymous visitors.
+- **Separate login page**: `/admin` requires a session and redirects to
+  `/admin/login`. Login validates credentials against local system accounts
+  (`/etc/shadow` via system `libcrypt`, supporting yescrypt/SHA-crypt).
+- **Sessions instead of HTTP Basic**: successful login creates an in-memory
+  session and sets an `HttpOnly; SameSite=Lax` cookie (`dufs_admin_session`,
+  24h sliding expiry). Logout (`POST /admin/logout`) invalidates the session
+  and clears the cookie, so logout actually works.
+- **Admin panel**: `/admin` supports uploading (button and drag & drop),
+  editing text files, creating files/folders, renaming/moving, and deleting.
+  Operations under `/admin/<path>` are authenticated and mapped to the served
+  root.
+- **Unified UI**: the public page and admin/login pages share the same dark
+  top bar, palette and table styling; admin action buttons stay on one line
+  and folders show their item count in the size column.
+- **Systemd friendly packaging**: the Debian packages include
+  `/usr/lib/systemd/system/dufs.service` and `/etc/default/dufs`; the service
+  runs as the `dufs` user (added to the `shadow` group for `/etc/shadow`
+  access) with hardened sandboxing.
+- **Cache busting**: embedded assets are served with `no-cache`, so UI updates
+  show up after upgrading.
+
+Enable the feature manually with `--local-auth` (or `DUFS_LOCAL_AUTH=true`):
+
+```sh
+dufs /downloads --bind 0.0.0.0 --port 5000 --local-auth
+```
+
+### Debian packages
+
+Prebuilt packages are published on the fork's
+[Releases page](https://github.com/WillXLuke/dufs/releases):
+
+- `dufs_0.47.2-1_amd64.deb` (x86_64)
+- `dufs_0.47.2-1_arm64.deb` (aarch64)
+
+Install and start:
+
+```sh
+sudo dpkg -i dufs_0.47.2-1_<arch>.deb
+sudo systemctl enable --now dufs
+```
+
+The default `/etc/default/dufs` serves `/downloads` on `0.0.0.0:5000` with
+`DUFS_LOCAL_AUTH=true`. The `dufs` service user is added to the `shadow` group
+by the package postinst so it can read `/etc/shadow` for login verification.
+
+For scripted uploads/deletes, sign in once and reuse the cookie:
+
+```sh
+curl -c cookies.txt -X POST -d 'username=durian&password=secret' \
+  http://localhost:5000/admin/login
+curl -b cookies.txt -T file.bin http://localhost:5000/file.bin
+curl -b cookies.txt -X DELETE http://localhost:5000/file.bin
+```
+
+> Login credentials are sent without transport encryption over plain HTTP. Use
+> TLS (`--tls-cert`/`--tls-key`) or a trusted reverse proxy when serving over
+> untrusted networks.
+
 ## Install
 
 ### With cargo
@@ -489,57 +562,6 @@ Here are some Third-party customize UI project:
 - https://github.com/mikigo/dufs-shadcn-assets
 
 </details>
-
-## Local-account admin panel
-
-This fork adds a local-account authenticated admin panel.
-
-Enable it with `--local-auth` (or `DUFS_LOCAL_AUTH=true`):
-
-```sh
-dufs /downloads --bind 0.0.0.0 --port 5000 --local-auth
-```
-
-Behavior in this mode:
-
-- `GET /` and downloads are public and read-only. Visitors can browse the
-  directory listing and download files, but cannot modify anything.
-- `GET /admin` is an admin panel that supports uploading, editing, creating
-  folders/files, renaming/moving, and deleting. Visiting it without a session
-  redirects to the separate login page at `/admin/login`.
-- Sign in with your local system account (validated against `/etc/shadow`).
-  A successful login creates an in-memory session and sets an `HttpOnly`
-  session cookie (`dufs_admin_session`, 24h sliding expiry). Logout invalidates
-  the session and clears the cookie.
-- `/admin/...` and all write operations (`PUT`, `PATCH`, `DELETE`, `MKCOL`,
-  `MOVE`, `COPY`, etc.) require a valid login session. Any request under
-  `/admin/...` is mapped to the corresponding path in the served root.
-- The service account must be able to read `/etc/shadow`, i.e. be a member of
-  the `shadow` group (`usermod -aG shadow dufs`).
-- Password verification uses the system `libcrypt` (supporting yescrypt,
-  SHA-512, SHA-256 and other hashes).
-
-For scripted uploads/deletes, sign in once and reuse the cookie:
-
-```sh
-curl -c cookies.txt -X POST -d 'username=durian&password=secret' \
-  http://localhost:5000/admin/login
-curl -b cookies.txt -T file.bin http://localhost:5000/file.bin
-curl -b cookies.txt -X DELETE http://localhost:5000/file.bin
-```
-
-> Login credentials are sent without transport encryption over plain HTTP. Use
-> TLS (`--tls-cert`/`--tls-key`) or a trusted reverse proxy when serving over
-> untrusted networks.
-
-Example `/etc/default/dufs` for the packaged systemd service:
-
-```sh
-DUFS_SERVE_PATH=/downloads
-DUFS_BIND=0.0.0.0
-DUFS_PORT=5000
-DUFS_LOCAL_AUTH=true
-```
 
 ## License
 
