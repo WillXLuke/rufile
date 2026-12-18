@@ -196,7 +196,13 @@
 
       const sizeTd = document.createElement("td");
       sizeTd.className = "size";
-      sizeTd.textContent = dir ? "--" : formatSize(entry.size);
+      if (dir) {
+        const count = Number(entry.size) || 0;
+        sizeTd.textContent = `${count} ${count === 1 ? "item" : "items"}`;
+        sizeTd.title = "Number of items in folder";
+      } else {
+        sizeTd.textContent = formatSize(entry.size);
+      }
       tr.appendChild(sizeTd);
 
       const actionsTd = document.createElement("td");
