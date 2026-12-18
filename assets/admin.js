@@ -294,20 +294,78 @@
     return true;
   }
 
+  function uploadWithProgress(url, file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", url);
+      xhr.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable && onProgress) {
+          onProgress(event.loaded, event.total);
+        }
+      });
+      xhr.addEventListener("load", () => {
+        if (xhr.status === 401) {
+          window.location.href = `${BASE}admin/login`;
+          reject(new Error("Authentication required"));
+          return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (onProgress) {
+            onProgress(file.size, file.size);
+          }
+          resolve();
+          return;
+        }
+        let message = `HTTP ${xhr.status} ${xhr.statusText}`;
+        try {
+          const body = JSON.parse(xhr.responseText);
+          if (body && body.error) {
+            message = body.error;
+          }
+        } catch (_error) {
+          // not JSON
+        }
+        reject(new Error(message));
+      });
+      xhr.addEventListener("error", () => reject(new Error("Network error")));
+      xhr.addEventListener("abort", () => reject(new Error("Upload aborted")));
+      xhr.send(file);
+    });
+  }
+
   async function uploadEntries(entries) {
     if (entries.length === 0) {
       return;
     }
+    const totalBytes = entries.reduce(
+      (total, entry) => total + (entry.file.size || 0),
+      0
+    );
+    let completedBytes = 0;
     let ok = 0;
     let failed = 0;
+    const updateProgress = (index, path, loaded) => {
+      const overallLoaded = completedBytes + loaded;
+      const percent =
+        totalBytes > 0
+          ? Math.min(100, Math.floor((overallLoaded * 100) / totalBytes))
+          : 100;
+      setStatus(
+        `Uploading ${percent}% (${index + 1}/${entries.length}: ${path})`
+      );
+    };
     for (let i = 0; i < entries.length; i++) {
       const { file, path } = entries[i];
-      setStatus(`Uploading ${i + 1}/${entries.length}: ${path}`);
+      updateProgress(i, path, 0);
       try {
         const target = joinPath(state.path, path);
-        await apiRequest(adminUrl(target), { method: "PUT", body: file });
+        await uploadWithProgress(adminUrl(target), file, (loaded) => {
+          updateProgress(i, path, loaded);
+        });
+        completedBytes += file.size || 0;
         ok++;
       } catch (error) {
+        completedBytes += file.size || 0;
         failed++;
         alert(`Failed to upload ${path}: ${error.message}`);
       }
