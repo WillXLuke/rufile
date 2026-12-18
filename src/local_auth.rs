@@ -1,83 +1,94 @@
-use anyhow::Result;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use headers::HeaderValue;
-use hyper::{header::WWW_AUTHENTICATE, StatusCode};
-use sha2::{Digest, Sha256};
+use headers::HeaderMap;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-
-use crate::server::Response;
+use uuid::Uuid;
 
 const SHADOW_PATH: &str = "/etc/shadow";
-const CACHE_TTL: Duration = Duration::from_secs(300);
-const MAX_CACHE_ENTRIES: usize = 256;
-const BASIC_CHALLENGE: &str = "Basic realm=\"Dufs Admin\", charset=\"UTF-8\"";
+const SESSION_TTL: Duration = Duration::from_secs(SESSION_TTL_SECS);
+const MAX_SESSIONS: usize = 1024;
+const MAX_USERNAME_LEN: usize = 256;
 
-/// Cached successful authentications. Only a SHA-256 digest of the credentials
-/// is kept, never the password itself.
-struct AuthCache {
-    entries: HashMap<String, Instant>,
+pub const SESSION_COOKIE_NAME: &str = "dufs_admin_session";
+pub const SESSION_TTL_SECS: u64 = 24 * 60 * 60;
+
+struct Session {
+    username: String,
+    expires: Instant,
 }
 
-impl AuthCache {
-    fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-        }
-    }
+fn sessions() -> &'static Mutex<HashMap<String, Session>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cache() -> &'static Mutex<AuthCache> {
-    static CACHE: OnceLock<Mutex<AuthCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(AuthCache::new()))
-}
-
-fn cache_is_valid(key: &str) -> bool {
+/// Create a new random session token for an authenticated local user.
+pub fn create_session(username: &str) -> String {
+    let token = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
     let now = Instant::now();
-    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
-    match cache.entries.get(key) {
-        Some(expires) if *expires > now => true,
+    let mut map = sessions().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, session| session.expires > now);
+    if map.len() >= MAX_SESSIONS {
+        map.clear();
+    }
+    map.insert(
+        token.clone(),
+        Session {
+            username: username.to_string(),
+            expires: now + SESSION_TTL,
+        },
+    );
+    token
+}
+
+/// Return the username for a valid session token and extend its lifetime.
+pub fn session_user(token: &str) -> Option<String> {
+    let now = Instant::now();
+    let mut map = sessions().lock().unwrap_or_else(|e| e.into_inner());
+    match map.get_mut(token) {
+        Some(session) if session.expires > now => {
+            session.expires = now + SESSION_TTL;
+            Some(session.username.clone())
+        }
         Some(_) => {
-            cache.entries.remove(key);
-            false
+            map.remove(token);
+            None
         }
-        None => false,
+        None => None,
     }
 }
 
-fn cache_store(key: String) {
-    let now = Instant::now();
-    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
-    cache.entries.retain(|_, expires| *expires > now);
-    if cache.entries.len() >= MAX_CACHE_ENTRIES {
-        cache.entries.clear();
+pub fn destroy_session(token: &str) {
+    sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(token);
+}
+
+/// Extract the admin session token from the request Cookie header(s).
+pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+    for value in headers.get_all(hyper::header::COOKIE) {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        for part in value.split(';') {
+            let part = part.trim();
+            let Some((name, raw_value)) = part.split_once('=') else {
+                continue;
+            };
+            if name.trim() == SESSION_COOKIE_NAME {
+                let token = raw_value.trim().trim_matches('"');
+                if !token.is_empty() {
+                    return Some(token.to_string());
+                }
+            }
+        }
     }
-    cache.entries.insert(key, now + CACHE_TTL);
-}
-
-fn cache_key(username: &str, password: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(username.as_bytes());
-    hasher.update([0u8]);
-    hasher.update(password.as_bytes());
-    hex::encode(hasher.finalize())
-}
-
-pub fn parse_basic_authorization(value: &str) -> Option<(String, String)> {
-    let value = value.trim();
-    let (scheme, rest) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return None;
-    }
-    let decoded = STANDARD.decode(rest.trim()).ok()?;
-    let decoded = String::from_utf8(decoded).ok()?;
-    let (username, password) = decoded.split_once(':')?;
-    Some((username.to_string(), password.to_string()))
-}
-
-fn parse_basic_header(header: &HeaderValue) -> Option<(String, String)> {
-    parse_basic_authorization(header.to_str().ok()?)
+    None
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -151,7 +162,7 @@ fn current_days() -> Option<u64> {
 /// empty, or expired entries.
 fn shadow_hash(username: &str) -> Option<String> {
     if username.is_empty()
-        || username.len() > 256
+        || username.len() > MAX_USERNAME_LEN
         || username.contains([':', '\n', '\r', '\0', '/'])
     {
         return None;
@@ -193,60 +204,10 @@ pub fn verify_local_user(username: &str, password: &str) -> bool {
     constant_time_eq(computed.as_bytes(), hash.as_bytes())
 }
 
-/// Validate HTTP Basic credentials against local system accounts.
-/// Returns the authenticated username on success.
-pub async fn authenticate(authorization: Option<&HeaderValue>) -> Option<String> {
-    let header = authorization?;
-    let (username, password) = parse_basic_header(header)?;
-    if username.is_empty() || password.is_empty() {
-        return None;
-    }
-    let key = cache_key(&username, &password);
-    if cache_is_valid(&key) {
-        return Some(username);
-    }
-    let check_user = username.clone();
-    let ok = tokio::task::spawn_blocking(move || verify_local_user(&check_user, &password))
-        .await
-        .unwrap_or(false);
-    if ok {
-        cache_store(key);
-        Some(username)
-    } else {
-        log::debug!("Local authentication failed for user `{username}`");
-        None
-    }
-}
-
-/// Answer 401 with an HTTP Basic challenge. Browsers show their native
-/// credential dialog when this is returned for `/admin`.
-pub fn challenge_basic(res: &mut Response) -> Result<()> {
-    res.headers_mut().insert(
-        WWW_AUTHENTICATE,
-        HeaderValue::from_static(BASIC_CHALLENGE),
-    );
-    *res.status_mut() = StatusCode::UNAUTHORIZED;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_parse_basic_authorization() {
-        let token = STANDARD.encode("durian:DurianE1");
-        assert_eq!(
-            parse_basic_authorization(&format!("Basic {token}")),
-            Some(("durian".to_string(), "DurianE1".to_string()))
-        );
-        assert!(parse_basic_authorization(&format!("basic {token}")).is_some());
-        assert!(parse_basic_authorization("Bearer abc").is_none());
-        assert!(parse_basic_authorization("Basic !!!").is_none());
-        assert!(parse_basic_authorization("Basic").is_none());
-        let no_colon = STANDARD.encode("durian");
-        assert!(parse_basic_authorization(&format!("Basic {no_colon}")).is_none());
-    }
+    use headers::HeaderValue;
 
     #[test]
     fn test_constant_time_eq() {
@@ -256,9 +217,33 @@ mod tests {
     }
 
     #[test]
-    fn test_cache_key_does_not_leak_password() {
-        let key = cache_key("durian", "secret");
-        assert!(!key.contains("secret"));
-        assert_eq!(key.len(), 64);
+    fn test_extract_session_token() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            hyper::header::COOKIE,
+            HeaderValue::from_static("other=1; dufs_admin_session=abc123; foo=bar"),
+        );
+        assert_eq!(
+            extract_session_token(&headers),
+            Some("abc123".to_string())
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            hyper::header::COOKIE,
+            HeaderValue::from_static("other=1"),
+        );
+        assert_eq!(extract_session_token(&headers), None);
+    }
+
+    #[test]
+    fn test_session_lifecycle() {
+        let token = create_session("__dufs_test_user__");
+        assert_eq!(
+            session_user(&token),
+            Some("__dufs_test_user__".to_string())
+        );
+        destroy_session(&token);
+        assert_eq!(session_user(&token), None);
     }
 }

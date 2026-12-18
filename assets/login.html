@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en-US">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <meta name="dufs-base" content="__PATH_PREFIX__" />
+  <link rel="icon" type="image/x-icon" href="__ASSETS_PREFIX__favicon.ico" />
+  <link rel="stylesheet" href="__ASSETS_PREFIX__admin.css" />
+  <title>Dufs Admin - Sign in</title>
+</head>
+
+<body>
+  <header class="topbar">
+    <div class="brand">
+      Dufs <span class="badge">Admin</span>
+    </div>
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <span class="current">Sign in</span>
+    </nav>
+  </header>
+
+  <main class="login-main">
+    <form class="login-box" method="post" action="__PATH_PREFIX__admin/login" autocomplete="off">
+      <h1>Admin sign in</h1>
+      <p class="login-hint">Use your local system account to continue.</p>
+      __LOGIN_ERROR__
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" value="__LOGIN_USERNAME__" autocomplete="username" autofocus
+        required />
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+      <button class="btn primary login-submit" type="submit">Sign in</button>
+      <p class="login-back"><a href="__PATH_PREFIX__">Back to public site</a></p>
+    </form>
+  </main>
+</body>
+
+</html>

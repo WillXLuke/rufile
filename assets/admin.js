@@ -265,7 +265,7 @@
       Object.assign({ credentials: "same-origin" }, options || {})
     );
     if (res.status === 401) {
-      alert("Authentication required. Reload /admin to sign in again.");
+      window.location.href = `${BASE}admin/login`;
       throw new Error("Authentication required");
     }
     if (!res.ok) {
@@ -441,13 +441,6 @@
     editPath = null;
     $editorText.value = "";
   }
-
-  document.getElementById("btn-logout").addEventListener("click", () => {
-    // Navigating with invalid credentials makes the browser replace any cached
-    // HTTP Basic credentials; /admin/logout then serves a signed-out page.
-    const logoutUrl = `${window.location.protocol}//logout:logout@${window.location.host}${BASE}admin/logout`;
-    window.location.href = logoutUrl;
-  });
 
   document.getElementById("btn-upload").addEventListener("click", () => {
     $uploadInput.click();

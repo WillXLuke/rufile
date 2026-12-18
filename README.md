@@ -505,19 +505,31 @@ Behavior in this mode:
 - `GET /` and downloads are public and read-only. Visitors can browse the
   directory listing and download files, but cannot modify anything.
 - `GET /admin` is an admin panel that supports uploading, editing, creating
-  folders/files, renaming/moving, and deleting.
-- `/admin` and all write operations (`PUT`, `PATCH`, `DELETE`, `MKCOL`, `MOVE`,
-  `COPY`, etc.) require HTTP Basic authentication against local system accounts
-  (validated against `/etc/shadow`). Any request under `/admin/...` is treated
-  as authenticated and mapped to the corresponding path in the served root.
+  folders/files, renaming/moving, and deleting. Visiting it without a session
+  redirects to the separate login page at `/admin/login`.
+- Sign in with your local system account (validated against `/etc/shadow`).
+  A successful login creates an in-memory session and sets an `HttpOnly`
+  session cookie (`dufs_admin_session`, 24h sliding expiry). Logout invalidates
+  the session and clears the cookie.
+- `/admin/...` and all write operations (`PUT`, `PATCH`, `DELETE`, `MKCOL`,
+  `MOVE`, `COPY`, etc.) require a valid login session. Any request under
+  `/admin/...` is mapped to the corresponding path in the served root.
 - The service account must be able to read `/etc/shadow`, i.e. be a member of
   the `shadow` group (`usermod -aG shadow dufs`).
 - Password verification uses the system `libcrypt` (supporting yescrypt,
-  SHA-512, SHA-256 and other hashes); successful logins are cached in memory
-  for 5 minutes.
+  SHA-512, SHA-256 and other hashes).
 
-> HTTP Basic sends credentials without transport encryption. Use TLS
-> (`--tls-cert`/`--tls-key`) or a trusted reverse proxy when serving over
+For scripted uploads/deletes, sign in once and reuse the cookie:
+
+```sh
+curl -c cookies.txt -X POST -d 'username=durian&password=secret' \
+  http://localhost:5000/admin/login
+curl -b cookies.txt -T file.bin http://localhost:5000/file.bin
+curl -b cookies.txt -X DELETE http://localhost:5000/file.bin
+```
+
+> Login credentials are sent without transport encryption over plain HTTP. Use
+> TLS (`--tls-cert`/`--tls-key`) or a trusted reverse proxy when serving over
 > untrusted networks.
 
 Example `/etc/default/dufs` for the packaged systemd service:

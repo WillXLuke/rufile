@@ -30,7 +30,7 @@ use hyper::{
     body::Incoming,
     header::{
         HeaderValue, AUTHORIZATION, CONNECTION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
-        CONTENT_TYPE, EXPECT, RANGE,
+        CONTENT_TYPE, EXPECT, LOCATION, RANGE, SET_COOKIE,
     },
     Method, StatusCode, Uri,
 };
@@ -64,7 +64,7 @@ const INDEX_CSS: &str = include_str!("../assets/index.css");
 const INDEX_JS: &str = include_str!("../assets/index.js");
 const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
-const ADMIN_LOGOUT_HTML: &str = include_str!("../assets/admin-logout.html");
+const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const ADMIN_CSS: &str = include_str!("../assets/admin.css");
 const ADMIN_JS: &str = include_str!("../assets/admin.js");
 const ADMIN_PATH: &str = "admin";
@@ -210,14 +210,45 @@ impl Server {
         let mut local_auth_user: Option<String> = None;
         let mut local_auth_readwrite = false;
         if self.args.local_auth {
-            let authorization = headers.get(AUTHORIZATION);
-            if matches!(method, Method::GET | Method::HEAD)
-                && relative_path == format!("{ADMIN_PATH}/logout")
-            {
-                self.handle_admin_logout(method == Method::HEAD, &mut res)
-                    .await?;
+            let login_path = format!("{ADMIN_PATH}/login");
+            let logout_path = format!("{ADMIN_PATH}/logout");
+            if relative_path == login_path {
+                match method {
+                    Method::GET | Method::HEAD => {
+                        let session_user = local_auth::extract_session_token(headers)
+                            .and_then(|token| local_auth::session_user(&token));
+                        if session_user.is_some() {
+                            self.redirect_admin_panel(&mut res)?;
+                        } else {
+                            self.handle_admin_login_page(
+                                "",
+                                None,
+                                method == Method::HEAD,
+                                &mut res,
+                            )
+                            .await?;
+                        }
+                    }
+                    Method::POST => {
+                        self.handle_admin_login(headers, body, &mut res).await?;
+                    }
+                    _ => {
+                        DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                    }
+                }
                 return Ok(res);
             }
+            if relative_path == logout_path {
+                if method == Method::POST {
+                    self.handle_admin_logout(headers, &mut res)?;
+                } else {
+                    DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                }
+                return Ok(res);
+            }
+
+            let session_user = local_auth::extract_session_token(headers)
+                .and_then(|token| local_auth::session_user(&token));
             let admin_rest = if relative_path == ADMIN_PATH {
                 Some(String::new())
             } else {
@@ -231,9 +262,9 @@ impl Server {
             ) && !matches!(method.as_str(), "PROPFIND" | "CHECKAUTH" | "LOGOUT");
 
             if let Some(rest) = admin_rest {
-                // The admin panel and all admin-prefixed operations always
-                // require local-account HTTP Basic credentials.
-                match local_auth::authenticate(authorization).await {
+                // The admin panel and all admin-prefixed operations require a
+                // valid session created by the login page.
+                match session_user {
                     Some(user) => {
                         local_auth_user = Some(user);
                         local_auth_readwrite = true;
@@ -254,20 +285,24 @@ impl Server {
                         relative_path = rest;
                     }
                     None => {
-                        local_auth::challenge_basic(&mut res)?;
+                        if method == Method::GET || method == Method::HEAD {
+                            self.redirect_admin_login(&mut res)?;
+                        } else {
+                            respond_unauthorized(&mut res)?;
+                        }
                         return Ok(res);
                     }
                 }
             } else if is_mutating {
-                // Uploads, deletes, moves and other writes require authenticating
-                // against a local account even outside /admin.
-                match local_auth::authenticate(authorization).await {
+                // Uploads, deletes, moves and other writes require an authenticated
+                // session even outside /admin.
+                match session_user {
                     Some(user) => {
                         local_auth_user = Some(user);
                         local_auth_readwrite = true;
                     }
                     None => {
-                        local_auth::challenge_basic(&mut res)?;
+                        respond_unauthorized(&mut res)?;
                         return Ok(res);
                     }
                 }
@@ -1848,8 +1883,28 @@ impl Server {
         Ok(())
     }
 
-    async fn handle_admin_logout(&self, head_only: bool, res: &mut Response) -> Result<()> {
-        let output = self.render_html(ADMIN_LOGOUT_HTML);
+    async fn handle_admin_login_page(
+        &self,
+        username: &str,
+        error: Option<&str>,
+        head_only: bool,
+        res: &mut Response,
+    ) -> Result<()> {
+        let error_html = error
+            .map(|msg| {
+                format!(
+                    "<div class=\"login-error\">{}</div>",
+                    escape_str_pcdata(msg)
+                )
+            })
+            .unwrap_or_default();
+        let username_attr = escape_str_pcdata(username)
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;");
+        let output = self
+            .render_html(LOGIN_HTML)
+            .replace("__LOGIN_ERROR__", &error_html)
+            .replace("__LOGIN_USERNAME__", &username_attr);
         res.headers_mut()
             .typed_insert(ContentType::from(mime_guess::mime::TEXT_HTML_UTF_8));
         res.headers_mut()
@@ -1866,6 +1921,145 @@ impl Server {
             return Ok(());
         }
         *res.body_mut() = body_full(output);
+        Ok(())
+    }
+
+    async fn handle_admin_login(
+        &self,
+        headers: &HeaderMap<HeaderValue>,
+        body: &mut Option<Incoming>,
+        res: &mut Response,
+    ) -> Result<()> {
+        const MAX_LOGIN_BODY: usize = 16 * 1024;
+        if let Some(len) = headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            if len as usize > MAX_LOGIN_BODY {
+                *res.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+                return Ok(());
+            }
+        }
+        let Some(incoming) = body.take() else {
+            *res.status_mut() = StatusCode::BAD_REQUEST;
+            return Ok(());
+        };
+        let mut incoming = incoming;
+        let mut buf = Vec::new();
+        while let Some(frame) = incoming.frame().await {
+            let frame = frame?;
+            if let Some(data) = frame.data_ref() {
+                if buf.len() + data.len() > MAX_LOGIN_BODY {
+                    res.headers_mut()
+                        .insert(CONNECTION, HeaderValue::from_static("close"));
+                    *res.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+                    return Ok(());
+                }
+                buf.extend_from_slice(data);
+            }
+        }
+
+        let mut username = String::new();
+        let mut password = String::new();
+        for (key, value) in form_urlencoded::parse(&buf) {
+            match key.as_ref() {
+                "username" if username.is_empty() => username = value.trim().to_string(),
+                "password" if password.is_empty() => password = value.into_owned(),
+                _ => {}
+            }
+        }
+
+        if username.is_empty() || password.is_empty() {
+            self.handle_admin_login_page(
+                &username,
+                Some("Please enter username and password"),
+                false,
+                res,
+            )
+            .await?;
+            *res.status_mut() = StatusCode::UNAUTHORIZED;
+            return Ok(());
+        }
+
+        let check_user = username.clone();
+        let ok = if username.len() <= 256 && password.len() <= 4096 {
+            tokio::task::spawn_blocking(move || {
+                local_auth::verify_local_user(&check_user, &password)
+            })
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        };
+
+        if ok {
+            let token = local_auth::create_session(&username);
+            let cookie = format!(
+                "{}={}; Path={}; Max-Age={}; HttpOnly; SameSite=Lax{}",
+                local_auth::SESSION_COOKIE_NAME,
+                token,
+                self.args.uri_prefix,
+                local_auth::SESSION_TTL_SECS,
+                if self.args.tls_cert.is_some() {
+                    "; Secure"
+                } else {
+                    ""
+                }
+            );
+            res.headers_mut()
+                .insert(SET_COOKIE, HeaderValue::from_str(&cookie)?);
+            self.redirect_admin_panel(res)?;
+        } else {
+            self.handle_admin_login_page(
+                &username,
+                Some("Invalid username or password"),
+                false,
+                res,
+            )
+            .await?;
+            *res.status_mut() = StatusCode::UNAUTHORIZED;
+        }
+        Ok(())
+    }
+
+    fn handle_admin_logout(
+        &self,
+        headers: &HeaderMap<HeaderValue>,
+        res: &mut Response,
+    ) -> Result<()> {
+        if let Some(token) = local_auth::extract_session_token(headers) {
+            local_auth::destroy_session(&token);
+        }
+        let cookie = format!(
+            "{}=; Path={}; Max-Age=0; HttpOnly; SameSite=Lax; Expires=Thu, 01 Jan 1970 00:00:00 GMT{}",
+            local_auth::SESSION_COOKIE_NAME,
+            self.args.uri_prefix,
+            if self.args.tls_cert.is_some() {
+                "; Secure"
+            } else {
+                ""
+            }
+        );
+        res.headers_mut()
+            .insert(SET_COOKIE, HeaderValue::from_str(&cookie)?);
+        self.redirect_admin_login(res)?;
+        Ok(())
+    }
+
+    fn redirect_admin_login(&self, res: &mut Response) -> Result<()> {
+        let location = format!("{}admin/login", self.args.uri_prefix);
+        res.headers_mut()
+            .insert(LOCATION, HeaderValue::from_str(&location)?);
+        *res.status_mut() = StatusCode::SEE_OTHER;
+        Ok(())
+    }
+
+    fn redirect_admin_panel(&self, res: &mut Response) -> Result<()> {
+        let location = format!("{}admin", self.args.uri_prefix);
+        res.headers_mut()
+            .insert(LOCATION, HeaderValue::from_str(&location)?);
+        *res.status_mut() = StatusCode::SEE_OTHER;
         Ok(())
     }
 
@@ -1901,7 +2095,7 @@ impl Server {
         set_webdav_headers(res);
 
         if self.args.local_auth {
-            return local_auth::challenge_basic(res);
+            return respond_unauthorized(res);
         }
         www_authenticate(res, &self.args, stale)?;
         *res.status_mut() = StatusCode::UNAUTHORIZED;
@@ -2783,6 +2977,17 @@ fn check_preconditions_for_meta(
 ) -> bool {
     let cache_headers = meta.and_then(extract_cache_headers);
     check_preconditions(headers, cache_headers.as_ref(), false, res)
+}
+
+fn respond_unauthorized(res: &mut Response) -> Result<()> {
+    let body = r#"{"error":"authentication required"}"#;
+    res.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    res.headers_mut()
+        .typed_insert(ContentLength(body.len() as u64));
+    *res.status_mut() = StatusCode::UNAUTHORIZED;
+    *res.body_mut() = body_full(body);
+    Ok(())
 }
 
 fn status_not_found(res: &mut Response) {
