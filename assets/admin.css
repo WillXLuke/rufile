@@ -107,6 +107,30 @@ body {
   text-decoration: underline;
 }
 
+.userbox .btn.logout {
+  background: #30363d;
+  border-color: #57606a;
+  color: #fff;
+}
+
+.userbox .btn.logout:hover {
+  background: #444c56;
+}
+
+.logout-panel {
+  padding: 2em;
+}
+
+.logout-panel h1 {
+  margin: 0 0 0.6em;
+  font-size: 1.3em;
+}
+
+.logout-panel p {
+  margin: 0.5em 0 1em;
+  color: var(--muted);
+}
+
 main {
   max-width: 1200px;
   margin: 0 auto;
@@ -197,6 +221,7 @@ main {
 
 .files {
   width: 100%;
+  min-width: 560px;
   border-collapse: collapse;
   font-size: 0.95em;
 }
@@ -268,13 +293,19 @@ main {
 .size {
   color: var(--muted);
   font-size: 0.9em;
+  white-space: nowrap;
 }
 
 .actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0.35em;
   justify-content: flex-end;
+  white-space: nowrap;
+}
+
+.actions .btn {
+  flex: none;
 }
 
 .empty {

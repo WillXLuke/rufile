@@ -442,6 +442,13 @@
     $editorText.value = "";
   }
 
+  document.getElementById("btn-logout").addEventListener("click", () => {
+    // Navigating with invalid credentials makes the browser replace any cached
+    // HTTP Basic credentials; /admin/logout then serves a signed-out page.
+    const logoutUrl = `${window.location.protocol}//logout:logout@${window.location.host}${BASE}admin/logout`;
+    window.location.href = logoutUrl;
+  });
+
   document.getElementById("btn-upload").addEventListener("click", () => {
     $uploadInput.click();
   });

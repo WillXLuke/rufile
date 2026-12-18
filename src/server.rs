@@ -64,6 +64,7 @@ const INDEX_CSS: &str = include_str!("../assets/index.css");
 const INDEX_JS: &str = include_str!("../assets/index.js");
 const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+const ADMIN_LOGOUT_HTML: &str = include_str!("../assets/admin-logout.html");
 const ADMIN_CSS: &str = include_str!("../assets/admin.css");
 const ADMIN_JS: &str = include_str!("../assets/admin.js");
 const ADMIN_PATH: &str = "admin";
@@ -210,6 +211,13 @@ impl Server {
         let mut local_auth_readwrite = false;
         if self.args.local_auth {
             let authorization = headers.get(AUTHORIZATION);
+            if matches!(method, Method::GET | Method::HEAD)
+                && relative_path == format!("{ADMIN_PATH}/logout")
+            {
+                self.handle_admin_logout(method == Method::HEAD, &mut res)
+                    .await?;
+                return Ok(res);
+            }
             let admin_rest = if relative_path == ADMIN_PATH {
                 Some(String::new())
             } else {
@@ -1231,7 +1239,7 @@ impl Server {
                 if name.starts_with("admin.") {
                     HeaderValue::from_static("no-store")
                 } else {
-                    HeaderValue::from_static("public, max-age=31536000, immutable")
+                    HeaderValue::from_static("no-cache")
                 },
             );
             res.headers_mut().insert(
@@ -1829,6 +1837,27 @@ impl Server {
             .typed_insert(ContentLength(output.len() as u64));
         res.headers_mut()
             .typed_insert(CacheControl::new().with_no_cache());
+        res.headers_mut().insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        if head_only {
+            return Ok(());
+        }
+        *res.body_mut() = body_full(output);
+        Ok(())
+    }
+
+    async fn handle_admin_logout(&self, head_only: bool, res: &mut Response) -> Result<()> {
+        let output = self.render_html(ADMIN_LOGOUT_HTML);
+        res.headers_mut()
+            .typed_insert(ContentType::from(mime_guess::mime::TEXT_HTML_UTF_8));
+        res.headers_mut()
+            .typed_insert(ContentLength(output.len() as u64));
+        res.headers_mut().insert(
+            "cache-control",
+            HeaderValue::from_static("no-store"),
+        );
         res.headers_mut().insert(
             "x-content-type-options",
             HeaderValue::from_static("nosniff"),
