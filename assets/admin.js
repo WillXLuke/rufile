@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const baseMeta = document.querySelector('meta[name="dufs-base"]');
+  const baseMeta = document.querySelector('meta[name="rufile-base"]');
   const BASE = baseMeta ? baseMeta.content : "/";
   const ADMIN_BASE = BASE + "admin";
   const $crumbs = document.getElementById("crumbs");
@@ -554,7 +554,7 @@
     link.click();
     link.remove();
     setStatus(`Zipping ${entry.name}...`);
-    const progressUrl = `${BASE}__dufs__/zip-progress/${zid}`;
+    const progressUrl = `${BASE}__rufile__/zip-progress/${zid}`;
     return new Promise((resolve) => {
       const poll = async () => {
         try {

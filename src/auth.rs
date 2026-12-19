@@ -28,7 +28,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const REALM: &str = "DUFS";
+const REALM: &str = "RUFILE";
 /// Upper bound on replay counters kept for a single user. Reaching it evicts
 /// entries belonging to that same user only, so one authenticated client can
 /// never clear another user's replay state. Expired entries are pruned on
@@ -883,7 +883,7 @@ impl AccessPaths {
     /// Only existing entries can be matched, by directory-entry identity. A
     /// name that does not exist yet has no identity to compare, so it is left
     /// to exact path matching. Filesystem name folding on not-yet-created
-    /// names is a documented deployment limitation rather than something dufs
+    /// names is a documented deployment limitation rather than something rufile
     /// tries to predict.
     async fn find_alias<'a>(
         &'a self,
@@ -1336,7 +1336,7 @@ impl TokengenSecret {
 
     fn from_str(secret: &str) -> Self {
         let mut hasher = Sha256::new();
-        hasher.update(b"dufs-tokengen-secret-v1\0");
+        hasher.update(b"rufile-tokengen-secret-v1\0");
         hasher.update(secret.as_bytes());
         Self(hasher.finalize().into())
     }
@@ -1344,7 +1344,7 @@ impl TokengenSecret {
 
 fn derive_secret_key(secret: &TokengenSecret, user: &str, pass: &str) -> SigningKey {
     let mut hasher = Sha256::new();
-    hasher.update(b"dufs-tokengen-key-v1\0");
+    hasher.update(b"rufile-tokengen-key-v1\0");
     hasher.update(secret.0);
     hasher.update((user.len() as u64).to_be_bytes());
     hasher.update(user.as_bytes());
@@ -2154,7 +2154,7 @@ mod tests {
         let secret = dir.path().join("secret.txt");
         std::fs::write(&secret, "SECRET").unwrap();
         // A second existing directory entry with the same inode proves an
-        // alias without dufs having to model filesystem name folding.
+        // alias without rufile having to model filesystem name folding.
         std::fs::hard_link(&secret, dir.path().join("alias.txt")).unwrap();
 
         let mut paths = AccessPaths::default();
@@ -2417,9 +2417,9 @@ mod tests {
 
     #[test]
     fn test_to_headermap() {
-        let map = to_headermap(br#"username="user", realm="DUFS", nonce="abc""#).unwrap();
+        let map = to_headermap(br#"username="user", realm="RUFILE", nonce="abc""#).unwrap();
         assert_eq!(map.get(b"username".as_ref()), Some(&b"user".as_ref()));
-        assert_eq!(map.get(b"realm".as_ref()), Some(&b"DUFS".as_ref()));
+        assert_eq!(map.get(b"realm".as_ref()), Some(&b"RUFILE".as_ref()));
         assert_eq!(map.get(b"nonce".as_ref()), Some(&b"abc".as_ref()));
     }
 

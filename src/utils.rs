@@ -45,7 +45,7 @@ pub fn decode_uri(v: &str) -> Option<Cow<'_, str>> {
 /// Whether `value` uses NTFS alternate data stream syntax.
 ///
 /// On Windows `:` in a path component addresses an alternate data stream
-/// (`file:stream`, `file:stream:$DATA`, `file::$DATA`, ...). dufs does not
+/// (`file:stream`, `file:stream:$DATA`, `file::$DATA`, ...). rufile does not
 /// support ADS paths: they are filesystem aliases of their base entry and must
 /// never bypass the base entry's path rules. Rejecting every component that
 /// contains `:` removes that alias surface before authorization. Other

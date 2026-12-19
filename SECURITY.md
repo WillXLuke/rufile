@@ -2,13 +2,13 @@
 
 ## Supported Versions
 
-The latest release of *dufs* is supported. The fixes for any security issues found will be included
+The latest release of *rufile* is supported. The fixes for any security issues found will be included
 in the next release.
 
 ## Reporting a Vulnerability
 
-Please [use *dufs*'s security advisory reporting tool provided by
-GitHub](https://github.com/sigoden/dufs/security/advisories/new) to report security issues.
+Please [use *rufile*'s security advisory reporting tool provided by
+GitHub](https://github.com/WillXLuke/rufile/security/advisories/new) to report security issues.
 
 We strive to fix security issues as quickly as possible. Across the industry, often the developers'
 slowness in developing and releasing a fix is the biggest delay in the process; we take pride in
@@ -42,7 +42,7 @@ including `MOVE`/`COPY` destinations, `?zip` archives, search results, and listi
 entries and hide or downgrade inaccessible ones; the anonymous `PROPFIND` behavior described below
 is the exception.
 
-*Dufs* recognizes an alias of an existing directory entry by its directory-entry identity
+*Rufile* recognizes an alias of an existing directory entry by its directory-entry identity
 (device/inode on Unix, volume/file index on Windows). It does not predict whether names that do not
 exist yet will later alias on the backing filesystem; see "Filesystem name aliasing" in Out of Scope.
 
@@ -70,7 +70,7 @@ isolate the service at the network layer.
 `--enable-cors` is an explicit opt-in that lets every origin call the API; there is no origin
 allowlist. Responses carry `Access-Control-Allow-Origin: *`, wildcard methods and exposed headers,
 and allow `Authorization`, so any web page can list, download, upload, or delete content when the
-corresponding global permissions are enabled. *Dufs* uses HTTP Basic/Digest rather than cookies, so a
+corresponding global permissions are enabled. *Rufile* uses HTTP Basic/Digest rather than cookies, so a
 page can act only with credentials it already knows. This is the flag's purpose, not a bypass of the
 server's permissions.
 
@@ -78,19 +78,19 @@ server's permissions.
 content, do not enable it on a local-only unauthenticated writable instance, and limit network
 exposure.
 
-### XSS from files served by dufs
+### XSS from files served by rufile
 
 Files are served inline with their natural content type, including HTML/SVG/XML, so a malicious file
-executes script on *dufs*'s origin. This is not handled because *dufs* exists to serve the stored
+executes script on *rufile*'s origin. This is not handled because *rufile* exists to serve the stored
 files, and forcing active content to download broke opening HTML files from the web UI and was
 reverted.
 
-**How to avoid:** Do not host untrusted content. Isolate *dufs* on its own origin.
+**How to avoid:** Do not host untrusted content. Isolate *rufile* on its own origin.
 
 ### Filesystem name aliasing
 
-Path rules match names configured in *dufs* and, for existing entries, their directory-entry
-identity; *dufs* does not emulate the backing filesystem's name-equivalence rules. Depending on the
+Path rules match names configured in *rufile* and, for existing entries, their directory-entry
+identity; *rufile* does not emulate the backing filesystem's name-equivalence rules. Depending on the
 filesystem, mount options, kernel, or server, different spellings can address the same entry:
 
 - case-insensitive lookup (FAT, NTFS, default Windows/macOS volumes, SMB/CIFS servers);
@@ -99,16 +99,16 @@ filesystem, mount options, kernel, or server, different spellings can address th
   U+200B or U+00AD); Unicode versions and behavior differ between kernels and filesystems;
 - server-side folding in network or shared filesystems.
 
-On Windows, *dufs* rejects NTFS alternate data stream syntax (`:`), names with trailing dots or
+On Windows, *rufile* rejects NTFS alternate data stream syntax (`:`), names with trailing dots or
 spaces or other invalid components, and existing 8.3 short-name aliases instead of resolving them.
 
-For a name that does not exist yet there is no directory entry identity to compare, so *dufs*
+For a name that does not exist yet there is no directory entry identity to compare, so *rufile*
 matches only the exact configured spelling and inherits the parent permission. If a stricter rule
 names a not-yet-existing path on a folding filesystem, a client may be able to create or write that
 path through an alias while receiving the parent's permission; once the entry exists, later requests
 are matched by directory-entry identity. Likewise, two rule spellings that alias on the filesystem
 may not be caught by configuration validation. These are deployment limits, not bypasses that
-*dufs* attempts to enumerate and model.
+*rufile* attempts to enumerate and model.
 
 **How to avoid:** Create protected entries before exposing the service, or tighten parent-directory
 or directory-level rules so ancestors never grant more than children. Do not rely on differently
@@ -126,17 +126,17 @@ protect against another directory entry or namespace view created with local pri
 - A bind or duplicate mount can expose the same tree at a second path without `canonicalize`
   revealing it; macOS firmlinks and some volume, container, or overlay layouts have the same effect.
 
-Creating these arrangements requires local filesystem or mount privileges, which *dufs* does not
+Creating these arrangements requires local filesystem or mount privileges, which *rufile* does not
 provide over HTTP.
 
 The same boundary applies to time-of-check/time-of-use races: authorization resolves a path, then
 the handler opens, creates, renames, or removes it, so another local process can replace a component
 in between. Closing that window requires per-component resolution with OS primitives such as
-`openat2(RESOLVE_BENEATH)`, not rechecking a pathname; *dufs* does not currently attempt to provide
+`openat2(RESOLVE_BENEATH)`, not rechecking a pathname; *rufile* does not currently attempt to provide
 that guarantee.
 
 **How to avoid:** Limit who can independently modify the served tree. Treat local write or mount
-access, including writable network or shared mounts, as equivalent to *dufs*-granted permissions,
+access, including writable network or shared mounts, as equivalent to *rufile*-granted permissions,
 not an account trust boundary; do not assume path rules protect content whose backing filesystem
 can change independently.
 
@@ -157,13 +157,13 @@ non-sensitive file.
 ### Authentication protocol and credential-handling limits
 
 Digest authentication uses MD5 because the protocol requires it. A `$6$` password-hash account
-cannot verify Digest, so when any account uses one *dufs* advertises only Basic authentication;
+cannot verify Digest, so when any account uses one *rufile* advertises only Basic authentication;
 without TLS, the password is then sent in clear text. There is no login rate limiting or account
 lockout. Plaintext passwords and the share-token signing secret (`--tokengen-secret`,
-`DUFS_TOKENGEN_SECRET`, or the configuration file) on the command line or in configuration files can
+`RUFILE_TOKENGEN_SECRET`, or the configuration file) on the command line or in configuration files can
 leak through process listings or file permissions.
 
-**How to avoid:** Put TLS in front of *dufs* and use strong, random, long passwords; add network-level
+**How to avoid:** Put TLS in front of *rufile* and use strong, random, long passwords; add network-level
 throttling or access controls; avoid plaintext passwords and the signing secret on the command line;
 protect configuration files; and restrict process visibility.
 
@@ -171,6 +171,6 @@ protect configuration files; and restrict process visibility.
 
 `--external-symlinks` is off by default and allows requests to follow links outside the served root.
 External targets have no path rules, so an account with write access along the request path can read
-and write them within the permissions of the *dufs* process.
+and write them within the permissions of the *rufile* process.
 
 **How to avoid:** Enable `--external-symlinks` only when this broader access is intended.

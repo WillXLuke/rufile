@@ -65,7 +65,7 @@ fn external_symlinks(
 }
 
 /// The toolchain must classify a directory junction as a reparse-point link;
-/// dufs relies on `FileType::is_symlink()` to detect and restrict such entries.
+/// rufile relies on `FileType::is_symlink()` to detect and restrict such entries.
 #[cfg(windows)]
 #[test]
 fn junction_is_reported_as_symlink() -> Result<(), Error> {

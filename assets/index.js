@@ -28,7 +28,7 @@
  * @property {"max_results" | "max_entries" | "timeout"} [search_truncated_reason]
  */
 
-var DUFS_MAX_UPLOADINGS = 1;
+var RUFILE_MAX_UPLOADINGS = 1;
 
 /**
  * @type {DATA} DATA
@@ -135,7 +135,7 @@ async function initialize() {
 
   DATA = JSON.parse(decodeBase64($indexData.innerHTML));
   if (DATA.upload_concurrency) {
-    DUFS_MAX_UPLOADINGS = DATA.upload_concurrency;
+    RUFILE_MAX_UPLOADINGS = DATA.upload_concurrency;
   }
   DIR_EMPTY_NOTE = PARAMS.q ? 'No results' : DATA.dir_exists ? 'Empty folder' : 'Folder will be created when a file is uploaded';
 
@@ -285,7 +285,7 @@ class Uploader {
           this.complete();
         } else {
           if (ajax.status != 0) {
-            const code = ajax.getResponseHeader("x-dufs-error-code");
+            const code = ajax.getResponseHeader("x-rufile-error-code");
             if (code === "upload-disabled") {
               this.fail("upload is disabled");
             } else if (code === "delete-disabled") {
@@ -396,7 +396,7 @@ Uploader.queues = [];
 
 
 Uploader.runQueue = async () => {
-  if (Uploader.runnings >= DUFS_MAX_UPLOADINGS) return;
+  if (Uploader.runnings >= RUFILE_MAX_UPLOADINGS) return;
   if (Uploader.queues.length == 0) return;
   Uploader.runnings++;
   let uploader = Uploader.queues.shift();
@@ -544,8 +544,8 @@ function setupCopyLinkButtons() {
 }
 
 function setupZipDownloadProgress() {
-  if (window.__dufsZipProgressSetup) return;
-  window.__dufsZipProgressSetup = true;
+  if (window.__rufileZipProgressSetup) return;
+  window.__rufileZipProgressSetup = true;
   document.addEventListener("click", (event) => {
     if (
       event.defaultPrevented ||
@@ -588,7 +588,7 @@ function startZipDownload(urlObj, downloadName) {
   $zipStatus.classList.remove("hidden");
   const poll = async () => {
     try {
-      const res = await fetch(`${DATA.uri_prefix}__dufs__/zip-progress/${zid}`, {
+      const res = await fetch(`${DATA.uri_prefix}__rufile__/zip-progress/${zid}`, {
         cache: "no-store",
       });
       if (res.ok) {
@@ -1316,7 +1316,7 @@ function encodedStr(rawStr) {
 async function assertResOK(res) {
   if (!(res.status >= 200 && res.status < 300)) {
     const err = new Error(await res.text() || `Invalid status ${res.status}`);
-    err.code = res.headers.get("x-dufs-error-code");
+    err.code = res.headers.get("x-rufile-error-code");
     throw err;
   }
 }

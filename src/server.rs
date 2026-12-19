@@ -2,7 +2,7 @@
 
 use crate::args::{SortBy, SortOrder};
 use crate::auth::{www_authenticate, AccessControl, AccessPerm, EntryAccess, GuardedAccess};
-use crate::error::DufsErrorCode;
+use crate::error::RufileErrorCode;
 use crate::local_auth;
 use crate::http_utils::{body_full, drain_or_close_body, IncomingStream, LengthLimitedStream};
 use crate::noscript::{detect_noscript, generate_noscript_html};
@@ -70,7 +70,7 @@ const ADMIN_JS: &str = include_str!("../assets/admin.js");
 const ADMIN_PATH: &str = "admin";
 const INDEX_NAME: &str = "index.html";
 const BUF_SIZE: usize = 65536;
-const HEALTH_CHECK_PATH: &str = "__dufs__/health";
+const HEALTH_CHECK_PATH: &str = "__rufile__/health";
 pub const MAX_SUBPATHS_COUNT: u64 = 1000;
 
 struct ZipJob {
@@ -174,7 +174,7 @@ pub struct Server {
 
 impl Server {
     pub fn init(args: Args, running: Arc<AtomicBool>) -> Result<Self> {
-        let assets_prefix = format!("__dufs_v{}__/", env!("CARGO_PKG_VERSION"));
+        let assets_prefix = format!("__rufile_v{}__/", env!("CARGO_PKG_VERSION"));
         let single_file_req_paths = if args.path_is_file {
             vec![
                 args.uri_prefix.to_string(),
@@ -278,7 +278,7 @@ impl Server {
         let relative_path = match self.resolve_path(req_path) {
             Some(v) => v,
             None => {
-                DufsErrorCode::InvalidPath.respond(&mut res);
+                RufileErrorCode::InvalidPath.respond(&mut res);
                 return Ok(res);
             }
         };
@@ -318,7 +318,7 @@ impl Server {
                         self.handle_admin_login(headers, body, &mut res).await?;
                     }
                     _ => {
-                        DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                        RufileErrorCode::MethodNotAllowed.respond(&mut res);
                     }
                 }
                 return Ok(res);
@@ -327,7 +327,7 @@ impl Server {
                 if method == Method::POST {
                     self.handle_admin_logout(headers, &mut res)?;
                 } else {
-                    DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                    RufileErrorCode::MethodNotAllowed.respond(&mut res);
                 }
                 return Ok(res);
             }
@@ -364,7 +364,7 @@ impl Server {
                                 .await?;
                                 return Ok(res);
                             }
-                            DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                            RufileErrorCode::MethodNotAllowed.respond(&mut res);
                             return Ok(res);
                         }
                         relative_path = rest;
@@ -450,7 +450,7 @@ impl Server {
                 return Ok(res);
             }
             (Some(_), None) => {
-                DufsErrorCode::Forbidden.respond(&mut res);
+                RufileErrorCode::Forbidden.respond(&mut res);
                 return Ok(res);
             }
             (x, Some(y)) => (x, y),
@@ -514,7 +514,7 @@ impl Server {
                     .can_access_file(user.as_deref(), file_name, &method, root)
                     .await
                 {
-                    DufsErrorCode::Forbidden.respond(&mut res);
+                    RufileErrorCode::Forbidden.respond(&mut res);
                     return Ok(res);
                 }
                 self.handle_send_file(&self.args.serve_path, headers, head_only, &mut res)
@@ -528,11 +528,11 @@ impl Server {
         let path = match self.resolve_fs_path(&relative_path).await {
             FsPathResolution::Found(path) => path,
             FsPathResolution::Alias => {
-                DufsErrorCode::Forbidden.respond(&mut res);
+                RufileErrorCode::Forbidden.respond(&mut res);
                 return Ok(res);
             }
             FsPathResolution::Invalid => {
-                DufsErrorCode::InvalidPath.respond(&mut res);
+                RufileErrorCode::InvalidPath.respond(&mut res);
                 return Ok(res);
             }
         };
@@ -612,7 +612,7 @@ impl Server {
                         .await?;
                     } else if has_query_flag(&query_params, "zip") {
                         if !allow_archive {
-                            DufsErrorCode::ArchiveDisabled.respond(&mut res);
+                            RufileErrorCode::ArchiveDisabled.respond(&mut res);
                             return Ok(res);
                         }
                         self.handle_zip_dir(
@@ -648,7 +648,7 @@ impl Server {
                     }
                 } else if is_file {
                     if access_paths.perm().indexonly() {
-                        DufsErrorCode::Forbidden.respond(&mut res);
+                        RufileErrorCode::Forbidden.respond(&mut res);
                     } else if has_query_flag(&query_params, "json") {
                         self.handle_file_json(
                             path,
@@ -682,7 +682,7 @@ impl Server {
                         if self.args.allow_hash {
                             self.handle_hash_file(path, head_only, &mut res).await?;
                         } else {
-                            DufsErrorCode::HashDisabled.respond(&mut res);
+                            RufileErrorCode::HashDisabled.respond(&mut res);
                         }
                     } else {
                         self.handle_send_file(path, headers, head_only, &mut res)
@@ -712,11 +712,11 @@ impl Server {
             }
             Method::PUT => {
                 if is_dir {
-                    DufsErrorCode::IsADirectory.respond(&mut res);
+                    RufileErrorCode::IsADirectory.respond(&mut res);
                 } else if !allow_upload {
-                    DufsErrorCode::UploadDisabled.respond(&mut res);
+                    RufileErrorCode::UploadDisabled.respond(&mut res);
                 } else if !allow_delete && size > 0 {
-                    DufsErrorCode::DeleteDisabled.respond(&mut res);
+                    RufileErrorCode::DeleteDisabled.respond(&mut res);
                 } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                     let body = body
                         .take()
@@ -728,12 +728,12 @@ impl Server {
                 if is_miss {
                     status_not_found(&mut res);
                 } else if !allow_upload {
-                    DufsErrorCode::UploadDisabled.respond(&mut res);
+                    RufileErrorCode::UploadDisabled.respond(&mut res);
                 } else {
                     let offset = match parse_upload_offset(headers, size) {
                         Ok(v) => v,
                         Err(err) => {
-                            DufsErrorCode::InvalidUploadOffset
+                            RufileErrorCode::InvalidUploadOffset
                                 .respond_with(&mut res, &err.to_string());
                             return Ok(res);
                         }
@@ -741,7 +741,7 @@ impl Server {
                     match offset {
                         Some(offset) => {
                             if offset < size && !allow_delete {
-                                DufsErrorCode::DeleteDisabled.respond(&mut res);
+                                RufileErrorCode::DeleteDisabled.respond(&mut res);
                                 return Ok(res);
                             }
                             if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
@@ -754,17 +754,17 @@ impl Server {
                                 .await?;
                         }
                         None => {
-                            DufsErrorCode::MissingUploadOffset.respond(&mut res);
+                            RufileErrorCode::MissingUploadOffset.respond(&mut res);
                         }
                     }
                 }
             }
             Method::DELETE => {
                 if !allow_delete {
-                    DufsErrorCode::DeleteDisabled.respond(&mut res);
+                    RufileErrorCode::DeleteDisabled.respond(&mut res);
                 } else if !is_miss {
                     if is_dir && Self::has_restricted_descendant(&access_paths) {
-                        DufsErrorCode::ReadonlyDescendant.respond(&mut res);
+                        RufileErrorCode::ReadonlyDescendant.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                         self.handle_delete(path, is_dir, &mut res).await?
                     }
@@ -777,7 +777,7 @@ impl Server {
                     if is_dir {
                         let access_paths =
                             if access_paths.perm().indexonly() && authorization.is_none() {
-                                // see https://github.com/sigoden/dufs/issues/229
+                                // see upstream issue #229
                                 GuardedAccess::new(AccessPerm::ReadOnly)
                             } else {
                                 access_paths
@@ -795,7 +795,7 @@ impl Server {
                         .await?;
                     } else if is_file {
                         if access_paths.perm().indexonly() {
-                            DufsErrorCode::Forbidden.respond(&mut res);
+                            RufileErrorCode::Forbidden.respond(&mut res);
                             return Ok(res);
                         }
                         if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
@@ -817,16 +817,16 @@ impl Server {
                 }
                 "MKCOL" => {
                     if !allow_upload {
-                        DufsErrorCode::UploadDisabled.respond(&mut res);
+                        RufileErrorCode::UploadDisabled.respond(&mut res);
                     } else if !is_miss {
-                        DufsErrorCode::AlreadyExists.respond(&mut res);
+                        RufileErrorCode::AlreadyExists.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                         self.handle_mkcol(path, &mut res).await?;
                     }
                 }
                 "COPY" => {
                     if !allow_upload {
-                        DufsErrorCode::UploadDisabled.respond(&mut res);
+                        RufileErrorCode::UploadDisabled.respond(&mut res);
                     } else if is_miss {
                         status_not_found(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
@@ -836,13 +836,13 @@ impl Server {
                 }
                 "MOVE" => {
                     if !allow_upload {
-                        DufsErrorCode::UploadDisabled.respond(&mut res);
+                        RufileErrorCode::UploadDisabled.respond(&mut res);
                     } else if !allow_delete {
-                        DufsErrorCode::DeleteDisabled.respond(&mut res);
+                        RufileErrorCode::DeleteDisabled.respond(&mut res);
                     } else if is_miss {
                         status_not_found(&mut res);
                     } else if is_dir && Self::has_restricted_descendant(&access_paths) {
-                        DufsErrorCode::ReadonlyDescendant.respond(&mut res);
+                        RufileErrorCode::ReadonlyDescendant.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                         self.handle_move(path, &req, user.as_deref(), &mut res)
                             .await?
@@ -864,7 +864,7 @@ impl Server {
                     }
                 }
                 _ => {
-                    DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                    RufileErrorCode::MethodNotAllowed.respond(&mut res);
                 }
             },
         }
@@ -897,7 +897,7 @@ impl Server {
                         if !self.args.allow_delete
                             && err.kind() == io::ErrorKind::AlreadyExists =>
                     {
-                        DufsErrorCode::DeleteDisabled.respond(res);
+                        RufileErrorCode::DeleteDisabled.respond(res);
                         return Ok(());
                     }
                     Err(err) => return Err(err.into()),
@@ -975,7 +975,7 @@ impl Server {
             {
                 Ok(paths) => paths,
                 Err(_) => {
-                    DufsErrorCode::InternalError.respond(res);
+                    RufileErrorCode::InternalError.respond(res);
                     return Ok(());
                 }
             }
@@ -1450,7 +1450,7 @@ impl Server {
                 HeaderValue::from_static("nosniff"),
             );
             Ok(true)
-        } else if let Some(zid) = req_path.strip_prefix("__dufs__/zip-progress/") {
+        } else if let Some(zid) = req_path.strip_prefix("__rufile__/zip-progress/") {
             res.headers_mut()
                 .typed_insert(ContentType::from(mime_guess::mime::APPLICATION_JSON));
             res.headers_mut()
@@ -1762,7 +1762,7 @@ impl Server {
                 Some(0) => 0,
                 Some(1) => 1,
                 _ => {
-                    DufsErrorCode::InvalidDepth.respond(res);
+                    RufileErrorCode::InvalidDepth.respond(res);
                     return Ok(());
                 }
             },
@@ -1779,7 +1779,7 @@ impl Server {
             {
                 Ok(child) => paths.extend(child),
                 Err(_) => {
-                    DufsErrorCode::InternalError.respond(res);
+                    RufileErrorCode::InternalError.respond(res);
                     return Ok(());
                 }
             }
@@ -1826,12 +1826,12 @@ impl Server {
 
         let meta = fs::symlink_metadata(path).await?;
         if meta.is_dir() {
-            DufsErrorCode::IsADirectory.respond(res);
+            RufileErrorCode::IsADirectory.respond(res);
             return Ok(());
         }
 
         if self.guard_root_contained(&dest).await {
-            DufsErrorCode::InvalidDestination.respond(res);
+            RufileErrorCode::InvalidDestination.respond(res);
             return Ok(());
         }
 
@@ -1842,11 +1842,11 @@ impl Server {
             .unwrap_or(true);
         if fs::symlink_metadata(&dest).await.is_ok() {
             if !overwrite {
-                DufsErrorCode::DestinationExists.respond(res);
+                RufileErrorCode::DestinationExists.respond(res);
                 return Ok(());
             }
             if !self.args.allow_delete {
-                DufsErrorCode::DeleteDisabled.respond(res);
+                RufileErrorCode::DeleteDisabled.respond(res);
                 return Ok(());
             }
         }
@@ -1860,9 +1860,9 @@ impl Server {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                     if overwrite {
-                        DufsErrorCode::DeleteDisabled.respond(res);
+                        RufileErrorCode::DeleteDisabled.respond(res);
                     } else {
-                        DufsErrorCode::DestinationExists.respond(res);
+                        RufileErrorCode::DestinationExists.respond(res);
                     }
                     return Ok(());
                 }
@@ -1902,7 +1902,7 @@ impl Server {
                 .map(|meta| meta.file_type().is_symlink())
                 .unwrap_or(false);
             if path.parent() != dest.parent() || !is_final_symlink {
-                DufsErrorCode::Forbidden.respond_with(
+                RufileErrorCode::Forbidden.respond_with(
                     res,
                     "Forbidden: cannot move symlinks when access rules are enabled",
                 );
@@ -1911,7 +1911,7 @@ impl Server {
         }
 
         if self.guard_root_contained(&dest).await {
-            DufsErrorCode::InvalidDestination.respond(res);
+            RufileErrorCode::InvalidDestination.respond(res);
             return Ok(());
         }
 
@@ -1921,7 +1921,7 @@ impl Server {
             .map(|v| v.as_bytes() != b"F")
             .unwrap_or(true);
         if fs::symlink_metadata(&dest).await.is_ok() && !overwrite {
-            DufsErrorCode::DestinationExists.respond(res);
+            RufileErrorCode::DestinationExists.respond(res);
             return Ok(());
         }
 
@@ -1987,7 +1987,7 @@ impl Server {
     ) -> Result<()> {
         if let Some(reason) = truncation {
             res.headers_mut().insert(
-                "x-dufs-search-truncated",
+                "x-rufile-search-truncated",
                 HeaderValue::from_static(reason.as_str()),
             );
         }
@@ -2341,7 +2341,7 @@ impl Server {
         {
             Some(dest) => dest,
             None => {
-                DufsErrorCode::InvalidDestination.respond(res);
+                RufileErrorCode::InvalidDestination.respond(res);
                 return None;
             }
         };
@@ -2353,22 +2353,22 @@ impl Server {
             .await;
 
         let Some(access_paths) = guard else {
-            DufsErrorCode::Forbidden.respond(res);
+            RufileErrorCode::Forbidden.respond(res);
             return None;
         };
         if req.method().as_str() == "MOVE" && Self::has_restricted_descendant(&access_paths) {
-            DufsErrorCode::ReadonlyDescendant.respond(res);
+            RufileErrorCode::ReadonlyDescendant.respond(res);
             return None;
         }
 
         let dest = match self.resolve_fs_path(&dest_path).await {
             FsPathResolution::Found(dest) => dest,
             FsPathResolution::Alias => {
-                DufsErrorCode::Forbidden.respond(res);
+                RufileErrorCode::Forbidden.respond(res);
                 return None;
             }
             FsPathResolution::Invalid => {
-                DufsErrorCode::InvalidDestination.respond(res);
+                RufileErrorCode::InvalidDestination.respond(res);
                 return None;
             }
         };
@@ -2973,7 +2973,7 @@ async fn contains_symlink(path: &Path) -> bool {
 
 fn add_cors(res: &mut Response) {
     // A wildcard origin cannot be combined with credentialed requests, so the
-    // credentials header is deliberately omitted. dufs authenticates with
+    // credentials header is deliberately omitted. rufile authenticates with
     // Basic/Digest rather than cookies, and CORS stays as permissive as
     // possible for every other request.
     res.headers_mut()
@@ -3238,7 +3238,7 @@ fn check_preconditions(
             false
         }
         Precondition::Failed => {
-            DufsErrorCode::PreconditionFailed.respond(res);
+            RufileErrorCode::PreconditionFailed.respond(res);
             false
         }
     }

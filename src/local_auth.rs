@@ -9,7 +9,7 @@ const SESSION_TTL: Duration = Duration::from_secs(SESSION_TTL_SECS);
 const MAX_SESSIONS: usize = 1024;
 const MAX_USERNAME_LEN: usize = 256;
 
-pub const SESSION_COOKIE_NAME: &str = "dufs_admin_session";
+pub const SESSION_COOKIE_NAME: &str = "rufile_admin_session";
 pub const SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
 struct Session {
@@ -221,7 +221,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             hyper::header::COOKIE,
-            HeaderValue::from_static("other=1; dufs_admin_session=abc123; foo=bar"),
+            HeaderValue::from_static("other=1; rufile_admin_session=abc123; foo=bar"),
         );
         assert_eq!(
             extract_session_token(&headers),
@@ -238,10 +238,10 @@ mod tests {
 
     #[test]
     fn test_session_lifecycle() {
-        let token = create_session("__dufs_test_user__");
+        let token = create_session("__rufile_test_user__");
         assert_eq!(
             session_user(&token),
-            Some("__dufs_test_user__".to_string())
+            Some("__rufile_test_user__".to_string())
         );
         destroy_session(&token);
         assert_eq!(session_user(&token), None);

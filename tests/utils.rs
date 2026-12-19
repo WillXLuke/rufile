@@ -107,11 +107,11 @@ pub fn encode_uri(v: &str) -> String {
 
 #[allow(dead_code)]
 pub fn fs_folds_case(path: &std::path::Path) -> bool {
-    let probe = path.join("DufsCaseProbe.dufs");
+    let probe = path.join("RufileCaseProbe.rufile");
     if std::fs::write(&probe, b"").is_err() {
         return false;
     }
-    let folded = path.join("DUFSCASEPROBE.DUFS").exists();
+    let folded = path.join("RUFILECASEPROBE.RUFILE").exists();
     let _ = std::fs::remove_file(&probe);
     folded
 }

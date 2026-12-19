@@ -1,32 +1,15 @@
 # Rufile
 
-Rufile is a fork of [dufs](https://github.com/sigoden/dufs), a distinctive utility file server that supports static serving, uploading, searching, accessing control, webdav...
-
-> Rufile is based on dufs and adds a local-account authenticated admin panel,
-> read-only public sharing and additional file-management UI features.
-
-## Features
-
-- Serve static files
-- Download folder as zip file
-- Upload files and folders (Drag & Drop)
-- Create/Edit/Search files
-- Resumable/partial uploads/downloads
-- Access control
-- Support https
-- Support webdav
-- Easy to use with curl
-
-## Fork modifications
-
-This fork is based on dufs and adds a local-account authenticated admin
-panel while keeping the public side read-only and passwordless.
+Rufile is a fork of [dufs](https://github.com/sigoden/dufs) — a distinctive
+utility file server supporting static serving, uploading, searching, access
+control, WebDAV and more, with a local-account admin panel and extra
+file-management UI features.
 
 | Public page (read-only) | Login page | Admin panel |
 | --- | --- | --- |
 | ![Public page](docs/screenshots/public-page.png) | ![Login page](docs/screenshots/login-page.png) | ![Admin panel](docs/screenshots/admin-panel.png) |
 
-### What was added
+## Features
 
 - **Read-only public site**: `GET /` lists files and allows downloads without
   authentication. Upload, delete, move and other write operations are rejected
@@ -34,442 +17,197 @@ panel while keeping the public side read-only and passwordless.
 - **Separate login page**: `/admin` requires a session and redirects to
   `/admin/login`. Login validates credentials against local system accounts
   (`/etc/shadow` via system `libcrypt`, supporting yescrypt/SHA-crypt).
-- **Sessions instead of HTTP Basic**: successful login creates an in-memory
-  session and sets an `HttpOnly; SameSite=Lax` cookie (`dufs_admin_session`,
-  24h sliding expiry). Logout (`POST /admin/logout`) invalidates the session
-  and clears the cookie, so logout actually works.
-- **Admin panel**: `/admin` supports multi-file and folder drag & drop
-  uploads with percentage progress, creating folders, renaming/moving,
-  deleting, checkbox selection with copy/cut/paste (recursive folder copy),
-  copy-link buttons, parent-folder navigation and folder ZIP downloads with
-  live zipping progress. File viewing and editing are intentionally omitted.
-  Operations under `/admin/<path>` are authenticated and mapped to the served
-  root. All file actions are also available from the public page except
-  modifications.
-- **Synced with upstream**: tracks the latest `sigoden/dufs` commits while
-  keeping the Rufile-specific UI and local-auth features.
-- **Unified UI**: the public page and admin/login pages share the same dark
-  top bar, palette and table styling; admin action buttons stay on one line
-  and folders show their item count in the size column.
-- **Systemd friendly packaging**: the Debian packages include
-  `/usr/lib/systemd/system/dufs.service` and `/etc/default/dufs`; the service
-  runs as the `dufs` user (added to the `shadow` group for `/etc/shadow`
-  access) with hardened sandboxing.
-- **Cache busting**: embedded assets are served with `no-cache`, so UI updates
-  show up after upgrading.
+- **Session authentication**: successful login creates an in-memory session and
+  sets an `HttpOnly; SameSite=Lax` cookie (`rufile_admin_session`, 24h sliding
+  expiry). Logout (`POST /admin/logout`) invalidates the session and clears the
+  cookie.
+- **Admin panel**: supports multi-file and folder drag & drop uploads with
+  percentage progress, creating folders, renaming/moving, deleting, checkbox
+  selection with download/copy/cut/paste (recursive folder copy), copy-link
+  buttons, parent-folder navigation and folder ZIP downloads with live zipping
+  progress. File viewing and editing are intentionally omitted.
+- **Responsive UI**: both the public page and admin panel work on mobile
+  devices with a card-style file list.
+- **Inherited features**: static file serving, download folders as ZIP,
+  uploads, resumable/partial uploads/downloads, access control, HTTPS, WebDAV,
+  search, custom assets and more.
 
-Enable the feature manually with `--local-auth` (or `DUFS_LOCAL_AUTH=true`):
+## Install
+
+### Debian packages (amd64 / arm64)
+
+Prebuilt packages are published on the
+[Releases page](https://github.com/WillXLuke/rufile/releases).
+
+- `rufile_0.1.3_amd64.deb` (x86_64)
+- `rufile_0.1.3_arm64.deb` (aarch64)
+
+The package installs `/usr/bin/rufile`, the systemd unit `rufile.service`,
+`/etc/default/rufile` and documentation. The postinst creates the `rufile`
+system user/group and adds `rufile` to the `shadow` group so it can read
+`/etc/shadow` for local-account login.
 
 ```sh
-dufs /downloads --bind 0.0.0.0 --port 5000 --local-auth
+sudo dpkg -i rufile_0.1.3_<arch>.deb
+sudo systemctl enable --now rufile
 ```
 
-### Debian packages
-
-Prebuilt packages are published on the fork's
-[Releases page](https://github.com/WillXLuke/rufile/releases):
-
-- `dufs_0.1.2_amd64.deb` (x86_64)
-- `dufs_0.1.2_arm64.deb` (aarch64)
-
-Install and start:
+Default `/etc/default/rufile`:
 
 ```sh
-sudo dpkg -i dufs_0.1.2_<arch>.deb
-sudo systemctl enable --now dufs
+RUFILE_SERVE_PATH=/downloads
+RUFILE_BIND=0.0.0.0
+RUFILE_PORT=5000
+RUFILE_LOCAL_AUTH=true
 ```
 
-The default `/etc/default/dufs` serves `/downloads` on `0.0.0.0:5000` with
-`DUFS_LOCAL_AUTH=true`. The `dufs` service user is added to the `shadow` group
-by the package postinst so it can read `/etc/shadow` for login verification.
+### Build from source
 
-For scripted uploads/deletes, sign in once and reuse the cookie:
+Requires Rust (edition 2021):
 
 ```sh
-curl -c cookies.txt -X POST -d 'username=durian&password=secret' \
+cargo build --release
+./target/release/rufile --version
+```
+
+### Docker
+
+```sh
+docker build -t rufile .
+docker run -v "$PWD":/data -p 5000:5000 --rm rufile /data --local-auth
+```
+
+## Quick start
+
+Enable the local-account admin panel with `--local-auth` (or
+`RUFILE_LOCAL_AUTH=true`):
+
+```sh
+rufile /downloads --bind 0.0.0.0 --port 5000 --local-auth
+```
+
+- Public: `http://<host>:5000/` — read-only listing and downloads
+- Admin login: `http://<host>:5000/admin/login` — sign in with a local Linux
+  account
+- Admin panel: `http://<host>:5000/admin`
+
+The service account must be able to read `/etc/shadow`, for example by being a
+member of the `shadow` group:
+
+```sh
+usermod -aG shadow rufile
+```
+
+> Credentials are sent unencrypted over plain HTTP. Use TLS
+> (`--tls-cert`/`--tls-key`) or a trusted reverse proxy when serving over
+> untrusted networks.
+
+## Scripted uploads and deletes
+
+Sign in once and reuse the session cookie:
+
+```sh
+curl -c cookies.txt -X POST \
+  -d 'username=myuser&password=mypass' \
   http://localhost:5000/admin/login
 curl -b cookies.txt -T file.bin http://localhost:5000/file.bin
 curl -b cookies.txt -X DELETE http://localhost:5000/file.bin
 ```
 
-> Login credentials are sent without transport encryption over plain HTTP. Use
-> TLS (`--tls-cert`/`--tls-key`) or a trusted reverse proxy when serving over
-> untrusted networks.
+Folder download as ZIP (with progress ID):
 
-## Install
-
-### With cargo
-
+```sh
+curl -o folder.zip "http://localhost:5000/myfolder/?zip&zid=myprogressid123"
+curl "http://localhost:5000/__rufile__/zip-progress/myprogressid123"
 ```
-cargo install dufs
-```
-
-### With docker
-
-```
-docker run -v `pwd`:/data -p 5000:5000 --rm sigoden/dufs /data -A
-```
-
-### With [Homebrew](https://brew.sh)
-
-```
-brew install dufs
-```
-
-### Binaries on macOS, Linux, Windows
-
-Download from [Github Releases](https://github.com/sigoden/dufs/releases), unzip and add dufs to your $PATH.
 
 ## CLI
 
 ```
-Dufs is a distinctive utility file server - https://github.com/sigoden/dufs
+Rufile is a distinctive utility file server for the web - https://github.com/WillXLuke/rufile
 
-Usage: dufs [OPTIONS] [serve-path]
+Usage: rufile [OPTIONS] [serve-path]
 
 Arguments:
   [serve-path]  Specific path to serve [default: .]
 
 Options:
-  -c, --config <file>        Specify configuration file
-  -b, --bind <addrs>         Specify bind address or unix socket
-  -p, --port <port>          Specify port to listen on [default: 5000]
-      --path-prefix <path>   Specify a path prefix
-      --hidden <value>       Hide paths from directory listings, e.g. tmp,*.log,*.lock
-  -a, --auth <rules>         Add auth roles, e.g. user:pass@/dir1:rw,/dir2
-      --tokengen-secret <secret>
-                             Secret used to sign share tokens; random per start if omitted
-  -A, --allow-all            Allow all operations
-      --allow-upload         Allow upload files/folders
-      --allow-delete         Allow delete files/folders
-      --allow-search         Allow search files/folders
-      --external-symlinks    Follow symlinks to targets outside the serve root
-      --allow-archive        Allow download folders as archive file
-      --allow-hash           Allow ?hash query to get file sha256 hash
-      --enable-cors          Enable CORS, sets `Access-Control-Allow-Origin: *`
-      --render-index         Serve index.html when requesting a directory, returns 404 if not found index.html
-      --render-try-index     Serve index.html when requesting a directory, returns directory listing if not found index.html
-      --render-spa           Serve SPA(Single Page Application)
-      --assets <path>        Set the path to the assets directory for overriding the built-in assets
-      --log-format <format>  Customize http log format
-      --log-file <file>      Specify the file to save logs to, other than stdout/stderr
-      --compress <level>     Set zip compress level [default: low] [possible values: none, low, medium, high]
-      --set <key=value>      Set advanced options, e.g. --set sort=mtime --set order=desc (`--set help` to list)
-      --completions <shell>  Print shell completion script for <shell> [possible values: bash, elvish, fish, powershell, zsh]
-      --tls-cert <path>      Path to an SSL/TLS certificate to serve with HTTPS
-      --tls-key <path>       Path to the SSL/TLS certificate's private key
-  -h, --help                 Print help
-  -V, --version              Print version
-```
-
-## Examples
-
-Serve current working directory in read-only mode
-
-```
-dufs
-```
-
-Allow all operations like upload/delete/search/create/edit...
-
-```
-dufs -A
-```
-
-Only allow upload operation
-
-```
-dufs --allow-upload
-```
-
-Serve a specific directory
-
-```
-dufs Downloads
-```
-
-Serve a single file
-
-```
-dufs linux-distro.iso
-```
-
-Serve a single-page application like react/vue
-
-```
-dufs --render-spa
-```
-
-Serve a static website with index.html
-
-```
-dufs --render-index
-```
-
-Require username/password
-
-```
-dufs -a admin:123@/:rw
-```
-
-Listen on specific host:ip 
-
-```
-dufs -b 127.0.0.1 -p 80
-```
-
-Listen on unix socket
-```
-dufs -b /tmp/dufs.socket
-```
-
-Use https
-
-```
-dufs --tls-cert my.crt --tls-key my.key
-```
-
-## API
-
-Upload a file
-
-```sh
-curl -T path-to-file http://127.0.0.1:5000/new-path/path-to-file
-```
-
-Download a file
-```sh
-curl http://127.0.0.1:5000/path-to-file           # download the file
-curl http://127.0.0.1:5000/path-to-file?hash      # retrieve the sha256 hash of the file
-```
-
-Download a folder as zip file
-
-```sh
-curl -o path-to-folder.zip http://127.0.0.1:5000/path-to-folder?zip
-```
-
-Delete a file/folder
-
-```sh
-curl -X DELETE http://127.0.0.1:5000/path-to-file-or-folder
-```
-
-Create a directory
-
-```sh
-curl -X MKCOL http://127.0.0.1:5000/path-to-folder
-```
-
-Move the file/folder to the new path
-
-```sh
-curl -X MOVE http://127.0.0.1:5000/path -H "Destination: http://127.0.0.1:5000/new-path"
-```
-
-List/search directory contents
-
-```sh
-curl http://127.0.0.1:5000?q=Dockerfile           # search for files, similar to `find -name Dockerfile`
-curl http://127.0.0.1:5000?simple                 # output names only, similar to `ls -1`
-curl http://127.0.0.1:5000?json                   # output paths in json format
-```
-
-With authorization (Both basic or digest auth works)
-
-```sh
-curl http://127.0.0.1:5000/file --user user:pass                 # basic auth
-curl http://127.0.0.1:5000/file --user user:pass --digest        # digest auth
-```
-
-Resumable downloads
-
-```sh
-curl -C- -o file http://127.0.0.1:5000/file
-```
-
-Resumable uploads
-
-```sh
-upload_offset=$(curl -I -s http://127.0.0.1:5000/file | tr -d '\r' | sed -n 's/content-length: //p')
-dd skip=$upload_offset if=file status=none ibs=1 | \
-  curl -X PATCH -H "X-Update-Range: append" --data-binary @- http://127.0.0.1:5000/file
-```
-
-Health checks
-
-```sh
-curl http://127.0.0.1:5000/__dufs__/health
-```
-
-<details>
-<summary><h2>Advanced Topics</h2></summary>
-
-### Access Control
-
-Dufs supports account based access control. You can control who can do what on which path with `--auth`/`-a`.
-
-```
-dufs -a admin:admin@/:rw -a guest:guest@/
-dufs -a user:pass@/:rw,/dir1 -a @/
-```
-
-1. Use `@` to separate the account and paths. No account means anonymous user.
-2. Use `:` to separate the username and password of the account.
-3. Use `,` to separate paths.
-4. Use path suffix `:rw`/`:ro` set permissions: `read-write`/`read-only`. `:ro` can be omitted.
-
-- `-a admin:admin@/:rw`: `admin` has complete permissions for all paths.
-- `-a guest:guest@/`: `guest` has read-only permissions for all paths.
-- `-a user:pass@/:rw,/dir1`: `user` has read-write permissions for `/*`, has read-only permissions for `/dir1/*`.
-- `-a @/`: All paths is publicly accessible, everyone can view/download it.
-
-Recursive operations respect nested rules: deleting or moving a directory is refused when its subtree contains a path with stricter permissions. An account with `:rw` on `/` can therefore not remove or relocate a child that is restricted to `:ro` through `DELETE /` or a directory `MOVE`. Such a refusal returns `403 Forbidden` with `X-Dufs-Error-Code: readonly-descendant`; a plain permission denial returns `X-Dufs-Error-Code: forbidden`.
-
-**Auth permissions are restricted by dufs global permissions.** If dufs does not enable upload permissions via `--allow-upload`, then the account will not have upload permissions even if it is granted `read-write`(`:rw`) permissions.
-
-Permissions are evaluated against both the request path and the canonical path it resolves to through symbolic links; a link cannot grant more access than its target. See [SECURITY.md](SECURITY.md) for the detailed rules.
-
-#### Hashed Password
-
-DUFS supports the use of sha-512 hashed password.
-
-Create hashed password:
-
-```sh
-$ openssl passwd -6 123456 # or `mkpasswd -m sha-512 123456`
-$6$tWMB51u6Kb2ui3wd$5gVHP92V9kZcMwQeKTjyTRgySsYJu471Jb1I6iHQ8iZ6s07GgCIO69KcPBRuwPE5tDq05xMAzye0NxVKuJdYs/
-```
-
-Use hashed password:
-
-```sh
-dufs -a 'admin:$6$tWMB51u6Kb2ui3wd$5gVHP92V9kZcMwQeKTjyTRgySsYJu471Jb1I6iHQ8iZ6s07GgCIO69KcPBRuwPE5tDq05xMAzye0NxVKuJdYs/@/:rw'
-```
-> The hashed password contains `$6`, which can expand to a variable in some shells, so you have to use **single quotes** to wrap it.
-
-Two important things for hashed passwords:
-
-1. Dufs only supports sha-512 hashed passwords, so ensure that the password string always starts with `$6$`.
-2. Digest authentication does not function properly with hashed passwords.
-
-#### Tokengen Secret
-
-Share tokens created with `?tokengen` are signed with a key derived from a dedicated secret, not from the account password. The secret can be configured with `--tokengen-secret`, `DUFS_TOKENGEN_SECRET`, or `tokengen-secret` in the configuration file.
-
-If no secret is configured, a random secret is generated at startup. Share tokens then remain valid until the process restarts, but cannot be verified by other instances. Configure the same long random secret on every instance when tokens need to survive restarts or work across multiple replicas. Changing the secret invalidates all existing share tokens, and changing an account password invalidates tokens issued for that account.
-
-
-### Hide Paths
-
-Dufs supports hiding paths from directory listings via option `--hidden <glob>,...`.
-
-```
-dufs --hidden .git,.DS_Store,tmp
-```
-
-> The glob used in --hidden only matches file and directory names, not paths. So `--hidden dir1/file` is invalid.
-
-```sh
-dufs --hidden '.*'                          # hidden dotfiles
-dufs --hidden '*/'                          # hidden all folders
-dufs --hidden '*.log,*.lock'                # hidden by exts
-dufs --hidden '*.log' --hidden '*.lock'
-```
-
-### Log Format
-
-Dufs supports customize http log format with option `--log-format`.
-
-The log format can use following variables.
-
-| variable     | description                                                               |
-| ------------ | ------------------------------------------------------------------------- |
-| $remote_addr | client address                                                            |
-| $remote_user | user name supplied with authentication                                    |
-| $request     | full original request line                                                |
-| $status      | response status                                                           |
-| $http_       | arbitrary request header field. examples: $http_user_agent, $http_referer |
-
-
-The default log format is `'$time_iso8601 $log_level - $remote_addr "$request" $status`.
-```
-2022-08-06T06:59:31+08:00 INFO - 127.0.0.1 "GET /" 200
-```
-
-A json log format is also supported.
-```
-dufs --log-format '{"time":"$time_local","addr":"$remote_addr","uri":"$request_uri", "method":"$request_method","status":$status}'
-
-{"time":"2022-08-06T06:59:31+08:00","addr":"127.0.0.1","uri":"/", "method":"GET","status":200}
-```
-
-Disable http log
-```
-dufs --log-format=''
-```
-
-Log user-agent
-```
-dufs --log-format '$remote_addr "$request" $status $http_user_agent'
-```
-```
-2022-08-06T06:53:55+08:00 INFO - 127.0.0.1 "GET /" 200 Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.0.0 Safari/537.36
-```
-
-Log remote-user
-```
-dufs --log-format '$remote_addr $remote_user "$request" $status' -a /@admin:admin -a /folder1@user1:pass1
-```
-```
-2022-08-06T07:04:37+08:00 INFO - 127.0.0.1 admin "GET /" 200
+  -c, --config <file>             Specify configuration file
+  -b, --bind <addrs>              Specify bind address or unix socket
+  -p, --port <port>               Specify port to listen on [default: 5000]
+      --path-prefix <path>        Specify a path prefix
+      --hidden <value>            Hide paths from directory listings, e.g. tmp,*.log,*.lock
+  -a, --auth <rules>              Add auth roles, e.g. user:pass@/dir1:rw,/dir2
+      --local-auth                Use local system accounts (login page + sessions) to guard
+                                  /admin and write operations
+      --tokengen-secret <secret>  Secret used to sign share tokens; random per start if omitted
+  -A, --allow-all                 Allow all operations
+      --allow-upload              Allow upload files/folders
+      --allow-delete              Allow delete files/folders
+      --allow-search              Allow search files/folders
+      --external-symlinks         Follow symlinks to targets outside the serve root
+      --allow-archive             Allow download folders as archive file
+      --allow-hash                Allow ?hash query to get file sha256 hash
+      --enable-cors               Enable CORS, sets `Access-Control-Allow-Origin: *`
+      --render-index              Serve index.html when requesting a directory
+      --render-try-index          Serve index.html or directory listing otherwise
+      --render-spa                Serve SPA (Single Page Application)
+      --assets <path>             Override built-in assets directory
+      --log-format <format>       Customize http log format
+      --log-file <file>           File to save logs to, other than stdout/stderr
+      --compress <level>          Zip compress level [default: low] [none, low, medium, high]
+      --set <key=value>           Advanced settings, e.g. --set sort=mtime --set order=desc
+                                  (`--set help` to list)
+      --completions <shell>       Print shell completion script
+      --tls-cert <path>           Path to an SSL/TLS certificate for HTTPS
+      --tls-key <path>            Path to the SSL/TLS certificate's private key
+  -h, --help                      Print help
+  -V, --version                   Print version
 ```
 
 ## Environment variables
 
-All options can be set using environment variables prefixed with `DUFS_`.
+All options can be set using environment variables prefixed with `RUFILE_`:
 
 ```
-[serve-path]                DUFS_SERVE_PATH="."
-    --config <file>         DUFS_CONFIG=config.yaml
--b, --bind <addrs>          DUFS_BIND=0.0.0.0
--p, --port <port>           DUFS_PORT=5000
-    --path-prefix <path>    DUFS_PATH_PREFIX=/dufs
-    --hidden <value>        DUFS_HIDDEN=tmp,*.log,*.lock
--a, --auth <rules>          DUFS_AUTH="admin:admin@/:rw|@/" 
-    --tokengen-secret <secret>
-                            DUFS_TOKENGEN_SECRET=...
--A, --allow-all             DUFS_ALLOW_ALL=true
-    --allow-upload          DUFS_ALLOW_UPLOAD=true
-    --allow-delete          DUFS_ALLOW_DELETE=true
-    --allow-search          DUFS_ALLOW_SEARCH=true
-    --external-symlinks     DUFS_EXTERNAL_SYMLINKS=true
-    --allow-archive         DUFS_ALLOW_ARCHIVE=true
-    --allow-hash            DUFS_ALLOW_HASH=true
-    --enable-cors           DUFS_ENABLE_CORS=true
-    --render-index          DUFS_RENDER_INDEX=true
-    --render-try-index      DUFS_RENDER_TRY_INDEX=true
-    --render-spa            DUFS_RENDER_SPA=true
-    --assets <path>         DUFS_ASSETS=./assets
-    --log-format <format>   DUFS_LOG_FORMAT=""
-    --log-file <file>       DUFS_LOG_FILE=./dufs.log
-    --compress <compress>   DUFS_COMPRESS=low
-    --set <key=value>       DUFS_SET="sort=mtime,order=desc"
-    --tls-cert <path>       DUFS_TLS_CERT=cert.pem
-    --tls-key <path>        DUFS_TLS_KEY=key.pem
+[serve-path]                RUFILE_SERVE_PATH="."
+    --config <file>         RUFILE_CONFIG=config.yaml
+-b, --bind <addrs>          RUFILE_BIND=0.0.0.0
+-p, --port <port>           RUFILE_PORT=5000
+    --path-prefix <path>    RUFILE_PATH_PREFIX=/rufile
+    --hidden <value>        RUFILE_HIDDEN=tmp,*.log,*.lock
+-a, --auth <rules>          RUFILE_AUTH="admin:admin@/:rw|@/"
+    --local-auth            RUFILE_LOCAL_AUTH=true
+    --tokengen-secret ...   RUFILE_TOKENGEN_SECRET=...
+-A, --allow-all             RUFILE_ALLOW_ALL=true
+    --allow-upload          RUFILE_ALLOW_UPLOAD=true
+    --allow-delete          RUFILE_ALLOW_DELETE=true
+    --allow-search          RUFILE_ALLOW_SEARCH=true
+    --external-symlinks     RUFILE_EXTERNAL_SYMLINKS=true
+    --allow-archive         RUFILE_ALLOW_ARCHIVE=true
+    --allow-hash            RUFILE_ALLOW_HASH=true
+    --enable-cors           RUFILE_ENABLE_CORS=true
+    --render-index          RUFILE_RENDER_INDEX=true
+    --render-try-index      RUFILE_RENDER_TRY_INDEX=true
+    --render-spa            RUFILE_RENDER_SPA=true
+    --assets <path>         RUFILE_ASSETS=./assets
+    --log-format <format>   RUFILE_LOG_FORMAT=""
+    --log-file <file>       RUFILE_LOG_FILE=./rufile.log
+    --compress <level>      RUFILE_COMPRESS=low
+    --set <key=value>       RUFILE_SET="sort=mtime,order=desc"
+    --tls-cert <path>       RUFILE_TLS_CERT=cert.pem
+    --tls-key <path>        RUFILE_TLS_KEY=key.pem
 ```
 
-## Configuration File
+## Configuration file
 
-You can specify and use the configuration file by selecting the option `--config <path-to-config.yaml>`.
-
-The following are the configuration items:
+Use `--config <path>` to load a YAML configuration file:
 
 ```yaml
-serve-path: '.'
+serve-path: '/downloads'
 bind: 0.0.0.0
 port: 5000
-path-prefix: /dufs
+path-prefix: /rufile
 hidden:
   - tmp
   - '*.log'
@@ -477,23 +215,14 @@ hidden:
 auth:
   - admin:admin@/:rw
   - user:pass@/src:rw,/share
-  - '@/'  # According to the YAML spec, quoting is required.
+  - '@/'
 tokengen-secret: change-me-to-a-long-random-string
+local-auth: true
 allow-all: false
 allow-upload: true
 allow-delete: true
 allow-search: true
-external-symlinks: true
 allow-archive: true
-allow-hash: true
-enable-cors: true
-render-index: true
-render-try-index: true
-render-spa: true
-assets: ./assets/
-log-format: '$remote_addr "$request" $status $http_user_agent'
-log-file: ./dufs.log
-compress: low
 set:
   sort: name
   order: asc
@@ -502,79 +231,15 @@ set:
   upload-concurrency: 1
   edit-max-size: 4m
   resumable-upload-min-size: 20m
-  search-max-results: 0
-  search-max-entries: 0
-  search-timeout: 0
-tls-cert: tests/data/cert.pem
-tls-key: tests/data/key_pkcs1.pem
 ```
 
-### Advanced Settings
+Environment variables `RUFILE_*` and CLI flags override configuration file
+values. Run `rufile --set help` for advanced settings.
 
-Advanced settings can be set without adding dedicated CLI flags:
+## Integrity test
 
-- CLI: `--set key=value` (repeatable, or comma-separated)
-- Environment: `DUFS_SET="key=value,key2=value2"`
-- Configuration file: under the `set:` block
-
-```sh
-dufs -A --set sort=mtime --set order=desc --set token-expiration=7d --set upload-concurrency=4 /data
-dufs --set sort=size,order=desc /data
-dufs --set help  # list all advanced settings
-```
-
-| key | default | description |
-| --- | --- | --- |
-| `sort` | `name` | Default directory listing sort: `name`, `mtime`, `size` |
-| `order` | `asc` | Default directory listing order: `asc`, `desc` |
-| `token-expiration` | `3d` | Share token expiration time |
-| `digest-auth-timeout` | `1h` | Digest auth nonce timeout |
-| `upload-concurrency` | `1` | Max concurrent browser uploads |
-| `edit-max-size` | `4m` | Max editable text file size |
-| `resumable-upload-min-size` | `20m` | Min size to retain failed uploads for resuming |
-| `search-max-results` | `0` | Max search results returned; `0` for unlimited |
-| `search-max-entries` | `0` | Max directory entries visited by a search; `0` for unlimited |
-| `search-timeout` | `0` | Max search duration; `0` for unlimited |
-| `max-connections` | `1024` | Max simultaneous connections across all listeners; `0` for unlimited |
-| `header-read-timeout` | `30s` | Max duration to detect protocol and read HTTP/1 request headers; `0` to disable |
-| `tls-handshake-timeout` | `10s` | Max duration of TLS handshake; `0` to disable |
-
-Durations use units `ms`/`s`/`m`/`h`/`d` and may be combined, e.g. `3d`, `8h`, `5m30s`.
-Sizes use units `b`/`k`/`m`/`g`/`t` (1024-based), e.g. `4m`, `20m`, `1g`.
-Search limits are disabled by default. When a configured limit is reached, the search stops immediately and responses mark the result as possibly incomplete (`search_truncated` / `search_truncated_reason` in JSON and embedded page data, `X-Dufs-Search-Truncated` header, and a notice in the UI). This marker means the search stopped at a configured limit, not that an omitted match is known to exist; for example, reaching `search-max-results` marks the response even if the directory contains exactly that many matches.
-
-Advanced keys must be placed under `set:` in the configuration file; using them as top-level keys is reported as an error.
-
-Request query parameters such as `?sort=size&order=desc` still override the configured sort default for that request.
-
-### Customize UI
-
-Dufs allows users to customize the UI with your own assets.
-
-```
-dufs --assets my-assets-dir/
-```
-
-> If you only need to make slight adjustments to the current UI, you copy dufs's [assets](https://github.com/sigoden/dufs/tree/main/assets) directory and modify it accordingly. The current UI doesn't use any frameworks, just plain HTML/JS/CSS. As long as you have some basic knowledge of web development, it shouldn't be difficult to modify.
-
-Your assets folder must contains a `index.html` file.
-
-`index.html` can use the following placeholder variables to retrieve internal data.
-
-- `__INDEX_DATA__`: directory listing data
-- `__ASSETS_PREFIX__`: assets url prefix
-- `__PATH_PREFIX__`: path prefix
-
-> A customized 404.html page is also supported.
-
-Third-party Web UI projects can be found via the [`dufs-webui`](https://github.com/search?q=topic%3Adufs-webui&type=repositories) topic on GitHub, such as [dufs-material-assets](https://github.com/TransparentLC/dufs-material-assets).
-
-</details>
-
-### Integrity test
-
-The integration test `tests/integrity.rs` uploads a batch of files (including
-nested, unicode-named, binary and empty files), downloads each one, downloads
+`tests/integrity.rs` uploads a batch of files (empty, text, binary,
+unicode-named, nested and 512 KB payloads), downloads them separately, downloads
 the folder as a server-zipped archive with progress tracking, unzips it on the
 client side and verifies every SHA-256 hash:
 
@@ -584,8 +249,8 @@ cargo test --test integrity
 
 ## License
 
-Copyright (c) 2022-2027 dufs-developers.
+Rufile is a fork of [dufs](https://github.com/sigoden/dufs). The original dufs
+copyright and license notices are preserved in the repository.
 
-dufs is made available under the terms of either the MIT License or the Apache License 2.0, at your option.
-
-See the LICENSE-APACHE and LICENSE-MIT files for license details.
+Rufile is available under the terms of either the MIT License or the Apache
+License 2.0, at your option. See `LICENSE-MIT` and `LICENSE-APACHE` for details.

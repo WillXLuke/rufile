@@ -63,10 +63,10 @@ fn print_settings_help() -> Result<(), Error> {
 }
 
 #[test]
-/// DUFS_SET is accepted as the environment form of --set.
+/// RUFILE_SET is accepted as the environment form of --set.
 fn print_settings_help_from_env() -> Result<(), Error> {
     let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!())
-        .env("DUFS_SET", "help")
+        .env("RUFILE_SET", "help")
         .output()?;
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout)?;

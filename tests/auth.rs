@@ -109,7 +109,7 @@ fn auth_hashed_password(
     {
         assert_eq!(
             err.to_string(),
-            r#"Missing "realm" in header: Basic realm="DUFS""#
+            r#"Missing "realm" in header: Basic realm="RUFILE""#
         );
     }
     let resp = fetch!(b"PUT", &url)
@@ -825,7 +825,7 @@ fn auth_alias_webdav_destination(
 }
 
 /// On Windows NTFS alternate data stream spellings address streams of an
-/// entry (`file:stream`, `file::$DATA`, ...). dufs does not support ADS paths
+/// entry (`file:stream`, `file::$DATA`, ...). rufile does not support ADS paths
 /// and must reject them before authorization instead of letting them inherit
 /// the parent directory's write permission.
 #[cfg(windows)]
@@ -1143,7 +1143,7 @@ fn token_auth_rejects(#[with(&["-a", "user:pass@/"])] server: TestServer) -> Res
 
 fn error_code(resp: &reqwest::blocking::Response) -> Option<&str> {
     resp.headers()
-        .get("x-dufs-error-code")
+        .get("x-rufile-error-code")
         .and_then(|v| v.to_str().ok())
 }
 

@@ -115,7 +115,7 @@ fn serve(args: Args, running: Arc<AtomicBool>) -> Result<Vec<JoinHandle<()>>> {
                         // rustls' feature-based auto-detection, which panics when more
                         // than one provider is enabled (e.g. via dev-dependencies).
                         // `ring::default_provider` is deprecated in favor of providers
-                        // with post-quantum key exchange, but dufs keeps `ring` here to
+                        // with post-quantum key exchange, but rufile keeps `ring` here to
                         // avoid pulling in `aws-lc-rs` for release builds.
                         #[allow(deprecated)]
                         let mut config =

@@ -25,14 +25,14 @@ pub fn build_cli() -> Command {
         ))
         .arg(
             Arg::new("serve-path")
-                .env("DUFS_SERVE_PATH")
+                .env("RUFILE_SERVE_PATH")
 				.hide_env(true)
                 .value_parser(value_parser!(PathBuf))
                 .help("Specific path to serve [default: .]"),
         )
         .arg(
             Arg::new("config")
-                .env("DUFS_CONFIG")
+                .env("RUFILE_CONFIG")
 				.hide_env(true)
                 .short('c')
                 .long("config")
@@ -42,7 +42,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("bind")
-                .env("DUFS_BIND")
+                .env("RUFILE_BIND")
 				.hide_env(true)
                 .short('b')
                 .long("bind")
@@ -53,7 +53,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("port")
-                .env("DUFS_PORT")
+                .env("RUFILE_PORT")
 				.hide_env(true)
                 .short('p')
                 .long("port")
@@ -63,7 +63,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("path-prefix")
-                .env("DUFS_PATH_PREFIX")
+                .env("RUFILE_PATH_PREFIX")
 				.hide_env(true)
                 .long("path-prefix")
                 .value_name("path")
@@ -71,7 +71,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("hidden")
-                .env("DUFS_HIDDEN")
+                .env("RUFILE_HIDDEN")
 				.hide_env(true)
                 .long("hidden")
                 .action(ArgAction::Append)
@@ -81,7 +81,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("auth")
-                .env("DUFS_AUTH")
+                .env("RUFILE_AUTH")
 				.hide_env(true)
                 .short('a')
                 .long("auth")
@@ -91,15 +91,15 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("local-auth")
-                .env("DUFS_LOCAL_AUTH")
+                .env("RUFILE_LOCAL_AUTH")
                 .hide_env(true)
                 .long("local-auth")
                 .action(ArgAction::SetTrue)
-                .help("Use local system accounts (HTTP Basic) to guard /admin and write operations"),
+                .help("Use local system accounts (login page + sessions) to guard /admin and write operations"),
         )
         .arg(
             Arg::new("tokengen-secret")
-                .env("DUFS_TOKENGEN_SECRET")
+                .env("RUFILE_TOKENGEN_SECRET")
                 .hide_env(true)
                 .long("tokengen-secret")
                 .help("Secret used to sign share tokens; random per start if omitted")
@@ -108,7 +108,7 @@ pub fn build_cli() -> Command {
         .arg(
             Arg::new("auth-method")
                 .hide(true)
-                .env("DUFS_AUTH_METHOD")
+                .env("RUFILE_AUTH_METHOD")
 				.hide_env(true)
                 .long("auth-method")
                 .help("Select auth method")
@@ -118,7 +118,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("allow-all")
-                .env("DUFS_ALLOW_ALL")
+                .env("RUFILE_ALLOW_ALL")
 				.hide_env(true)
                 .short('A')
                 .long("allow-all")
@@ -127,7 +127,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("allow-upload")
-                .env("DUFS_ALLOW_UPLOAD")
+                .env("RUFILE_ALLOW_UPLOAD")
 				.hide_env(true)
                 .long("allow-upload")
                 .action(ArgAction::SetTrue)
@@ -135,7 +135,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("allow-delete")
-                .env("DUFS_ALLOW_DELETE")
+                .env("RUFILE_ALLOW_DELETE")
 				.hide_env(true)
                 .long("allow-delete")
                 .action(ArgAction::SetTrue)
@@ -143,7 +143,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("allow-search")
-                .env("DUFS_ALLOW_SEARCH")
+                .env("RUFILE_ALLOW_SEARCH")
 				.hide_env(true)
                 .long("allow-search")
                 .action(ArgAction::SetTrue)
@@ -151,7 +151,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("external-symlinks")
-                .env("DUFS_EXTERNAL_SYMLINKS")
+                .env("RUFILE_EXTERNAL_SYMLINKS")
 				.hide_env(true)
                 .long("external-symlinks")
                 .action(ArgAction::SetTrue)
@@ -159,7 +159,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("allow-archive")
-                .env("DUFS_ALLOW_ARCHIVE")
+                .env("RUFILE_ALLOW_ARCHIVE")
 				.hide_env(true)
                 .long("allow-archive")
                 .action(ArgAction::SetTrue)
@@ -167,7 +167,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("allow-hash")
-                .env("DUFS_ALLOW_HASH")
+                .env("RUFILE_ALLOW_HASH")
                 .hide_env(true)
                 .long("allow-hash")
                 .action(ArgAction::SetTrue)
@@ -175,7 +175,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("enable-cors")
-                .env("DUFS_ENABLE_CORS")
+                .env("RUFILE_ENABLE_CORS")
 				.hide_env(true)
                 .long("enable-cors")
                 .action(ArgAction::SetTrue)
@@ -183,7 +183,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("render-index")
-                .env("DUFS_RENDER_INDEX")
+                .env("RUFILE_RENDER_INDEX")
 				.hide_env(true)
                 .long("render-index")
                 .action(ArgAction::SetTrue)
@@ -191,7 +191,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("render-try-index")
-                .env("DUFS_RENDER_TRY_INDEX")
+                .env("RUFILE_RENDER_TRY_INDEX")
 				.hide_env(true)
                 .long("render-try-index")
                 .action(ArgAction::SetTrue)
@@ -199,7 +199,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("render-spa")
-                .env("DUFS_RENDER_SPA")
+                .env("RUFILE_RENDER_SPA")
 				.hide_env(true)
                 .long("render-spa")
                 .action(ArgAction::SetTrue)
@@ -207,7 +207,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("assets")
-                .env("DUFS_ASSETS")
+                .env("RUFILE_ASSETS")
 				.hide_env(true)
                 .long("assets")
                 .help("Set the path to the assets directory for overriding the built-in assets")
@@ -216,7 +216,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("log-format")
-                .env("DUFS_LOG_FORMAT")
+                .env("RUFILE_LOG_FORMAT")
                 .hide_env(true)
                 .long("log-format")
                 .value_name("format")
@@ -224,7 +224,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("log-file")
-                .env("DUFS_LOG_FILE")
+                .env("RUFILE_LOG_FILE")
                 .hide_env(true)
                 .long("log-file")
                 .value_name("file")
@@ -233,7 +233,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("compress")
-                .env("DUFS_COMPRESS")
+                .env("RUFILE_COMPRESS")
                 .hide_env(true)
                 .value_parser(clap::builder::EnumValueParser::<Compress>::new())
                 .long("compress")
@@ -242,7 +242,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("set")
-                .env("DUFS_SET")
+                .env("RUFILE_SET")
                 .hide_env(true)
                 .long("set")
                 .value_name("key=value")
@@ -262,7 +262,7 @@ pub fn build_cli() -> Command {
     let app = app
         .arg(
             Arg::new("tls-cert")
-                .env("DUFS_TLS_CERT")
+                .env("RUFILE_TLS_CERT")
                 .hide_env(true)
                 .long("tls-cert")
                 .value_name("path")
@@ -271,7 +271,7 @@ pub fn build_cli() -> Command {
         )
         .arg(
             Arg::new("tls-key")
-                .env("DUFS_TLS_KEY")
+                .env("RUFILE_TLS_KEY")
                 .hide_env(true)
                 .long("tls-key")
                 .value_name("path")
@@ -726,7 +726,7 @@ pub fn print_settings_help() {
     println!(
         "\
 Advanced settings can be set with `--set key=value` (repeatable or comma-separated),
-`DUFS_SET=key=value,key2=value2`, or under the `set:` block in config.yaml.
+`RUFILE_SET=key=value,key2=value2`, or under the `set:` block in config.yaml.
 
 Available settings:
   sort=<name|mtime|size>              Default directory listing sort [default: name]
@@ -798,7 +798,7 @@ fn apply_setting(args: &mut Args, setting: &str) -> Result<()> {
         "tls-handshake-timeout" => {
             args.set.tls_handshake_timeout = parse_duration_allow_zero(value)?;
         }
-        _ => bail!("Unknown setting `{key}`. Run `dufs --set help` to list available settings"),
+        _ => bail!("Unknown setting `{key}`. Run `rufile --set help` to list available settings"),
     }
     Ok(())
 }

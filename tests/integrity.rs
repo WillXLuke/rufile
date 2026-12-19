@@ -106,7 +106,7 @@ fn upload_download_and_zip_integrity(
     );
     let zip_bytes = resp.bytes()?.to_vec();
 
-    let progress_url = format!("{}__dufs__/zip-progress/{}", server.url(), zid);
+    let progress_url = format!("{}__rufile__/zip-progress/{}", server.url(), zid);
     let progress_text = client.get(&progress_url).send()?.text()?;
     let progress: serde_json::Value = serde_json::from_str(&progress_text)?;
     assert_eq!(progress["finished"], true);

@@ -18,7 +18,7 @@ fn search_default_is_unlimited(#[with(&["-A"])] server: TestServer) -> Result<()
     write_matching_files(&server, 1005, "match-")?;
     let resp = reqwest::blocking::get(format!("{}?q=match-&json", server.url()))?;
     assert_eq!(resp.status(), 200);
-    assert!(resp.headers().get("x-dufs-search-truncated").is_none());
+    assert!(resp.headers().get("x-rufile-search-truncated").is_none());
     let json: Value = serde_json::from_str(&resp.text()?)?;
     assert_eq!(json["paths"].as_array().unwrap().len(), 1005);
     assert!(json.get("search_truncated").is_none());
@@ -35,7 +35,7 @@ fn search_max_results_truncates_and_reports(
     let resp = reqwest::blocking::get(format!("{}?q=match-&json", server.url()))?;
     assert_eq!(resp.status(), 200);
     assert_eq!(
-        resp.headers().get("x-dufs-search-truncated").unwrap(),
+        resp.headers().get("x-rufile-search-truncated").unwrap(),
         "max_results"
     );
     let json: Value = serde_json::from_str(&resp.text()?)?;
@@ -46,7 +46,7 @@ fn search_max_results_truncates_and_reports(
     let resp = reqwest::blocking::get(format!("{}?q=match-", server.url()))?;
     assert_eq!(resp.status(), 200);
     assert_eq!(
-        resp.headers().get("x-dufs-search-truncated").unwrap(),
+        resp.headers().get("x-rufile-search-truncated").unwrap(),
         "max_results"
     );
     let json = utils::retrieve_json(&resp.text()?).unwrap();
@@ -56,7 +56,7 @@ fn search_max_results_truncates_and_reports(
     let resp = reqwest::blocking::get(format!("{}?q=match-&simple", server.url()))?;
     assert_eq!(resp.status(), 200);
     assert_eq!(
-        resp.headers().get("x-dufs-search-truncated").unwrap(),
+        resp.headers().get("x-rufile-search-truncated").unwrap(),
         "max_results"
     );
     let text = resp.text()?;
@@ -79,7 +79,7 @@ fn search_max_entries_truncates_and_reports(
     let resp = reqwest::blocking::get(format!("{}?q=test&json", server.url()))?;
     assert_eq!(resp.status(), 200);
     assert_eq!(
-        resp.headers().get("x-dufs-search-truncated").unwrap(),
+        resp.headers().get("x-rufile-search-truncated").unwrap(),
         "max_entries"
     );
     let json: Value = serde_json::from_str(&resp.text()?)?;
@@ -96,7 +96,7 @@ fn search_timeout_truncates_and_reports(
     let resp = reqwest::blocking::get(format!("{}?q=hit-&json", server.url()))?;
     assert_eq!(resp.status(), 200);
     assert_eq!(
-        resp.headers().get("x-dufs-search-truncated").unwrap(),
+        resp.headers().get("x-rufile-search-truncated").unwrap(),
         "timeout"
     );
     let json: Value = serde_json::from_str(&resp.text()?)?;
@@ -115,7 +115,7 @@ fn search_max_results_exact_match_is_conservatively_reported(
     let resp = reqwest::blocking::get(format!("{}?q=match-&json", server.url()))?;
     assert_eq!(resp.status(), 200);
     assert_eq!(
-        resp.headers().get("x-dufs-search-truncated").unwrap(),
+        resp.headers().get("x-rufile-search-truncated").unwrap(),
         "max_results"
     );
     let json: Value = serde_json::from_str(&resp.text()?)?;
@@ -133,7 +133,7 @@ fn search_max_results_below_limit_is_complete(
 
     let resp = reqwest::blocking::get(format!("{}?q=match-&json", server.url()))?;
     assert_eq!(resp.status(), 200);
-    assert!(resp.headers().get("x-dufs-search-truncated").is_none());
+    assert!(resp.headers().get("x-rufile-search-truncated").is_none());
     let json: Value = serde_json::from_str(&resp.text()?)?;
     assert_eq!(json["paths"].as_array().unwrap().len(), 9);
     assert!(json.get("search_truncated").is_none());
