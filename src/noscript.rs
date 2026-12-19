@@ -1,10 +1,10 @@
 use crate::{
-    server::{IndexData, PathItem, PathType, MAX_SUBPATHS_COUNT},
+    server::{IndexData, PathItem, PathType, SearchTruncationReason, MAX_SUBPATHS_COUNT},
     utils::encode_uri,
 };
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use xml::escape::escape_str_pcdata;
 
 pub fn detect_noscript(user_agent: &str) -> bool {
@@ -38,6 +38,24 @@ pub fn generate_noscript_html(data: &IndexData) -> Result<String> {
     html.push_str("</head>\n");
     html.push_str("<body>\n");
     html.push_str(&format!("<h1>{title}</h1>\n"));
+    if data.search_truncated == Some(true) {
+        let message = match data.search_truncated_reason {
+            Some(SearchTruncationReason::MaxResults) => {
+                "Search results may be incomplete because the result limit was reached."
+            }
+            Some(SearchTruncationReason::MaxEntries) => {
+                "Search results may be incomplete because the directory traversal limit was reached."
+            }
+            Some(SearchTruncationReason::Timeout) => {
+                "Search results may be incomplete because the search timed out."
+            }
+            None => "Search results may be incomplete because a server search limit was reached.",
+        };
+        html.push_str(&format!(
+            "<p class=\"search-notice\">{}</p>\n",
+            escape_str_pcdata(message)
+        ));
+    }
     html.push_str("<table>\n");
     html.push_str("  <tbody>\n");
     html.push_str(&format!("    {}\n", render_parent()));
@@ -72,8 +90,8 @@ fn render_path_item(path: &PathItem) -> String {
 }
 
 fn format_mtime(mtime: u64) -> Option<String> {
-    let datetime = DateTime::<Utc>::from_timestamp_millis(mtime as _)?;
-    Some(datetime.format("%Y-%m-%dT%H:%M:%S.%3fZ").to_string())
+    let datetime = Timestamp::from_millisecond(mtime as i64).ok()?;
+    Some(datetime.strftime("%Y-%m-%dT%H:%M:%S.%3fZ").to_string())
 }
 
 fn format_size(size: u64, path_type: PathType) -> String {

@@ -50,6 +50,12 @@ fn print_settings_help() -> Result<(), Error> {
         "upload-concurrency",
         "edit-max-size",
         "resumable-upload-min-size",
+        "search-max-results",
+        "search-max-entries",
+        "search-timeout",
+        "max-connections",
+        "header-read-timeout",
+        "tls-handshake-timeout",
     ] {
         assert!(text.contains(key), "missing setting `{key}` in help");
     }

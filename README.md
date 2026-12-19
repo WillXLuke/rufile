@@ -493,6 +493,9 @@ set:
   upload-concurrency: 1
   edit-max-size: 4m
   resumable-upload-min-size: 20m
+  search-max-results: 0
+  search-max-entries: 0
+  search-timeout: 0
 tls-cert: tests/data/cert.pem
 tls-key: tests/data/key_pkcs1.pem
 ```
@@ -520,9 +523,16 @@ dufs --set help  # list all advanced settings
 | `upload-concurrency` | `1` | Max concurrent browser uploads |
 | `edit-max-size` | `4m` | Max editable text file size |
 | `resumable-upload-min-size` | `20m` | Min size to retain failed uploads for resuming |
+| `search-max-results` | `0` | Max search results returned; `0` for unlimited |
+| `search-max-entries` | `0` | Max directory entries visited by a search; `0` for unlimited |
+| `search-timeout` | `0` | Max search duration; `0` for unlimited |
+| `max-connections` | `1024` | Max simultaneous connections across all listeners; `0` for unlimited |
+| `header-read-timeout` | `30s` | Max duration to detect protocol and read HTTP/1 request headers; `0` to disable |
+| `tls-handshake-timeout` | `10s` | Max duration of TLS handshake; `0` to disable |
 
 Durations use units `ms`/`s`/`m`/`h`/`d` and may be combined, e.g. `3d`, `8h`, `5m30s`.
 Sizes use units `b`/`k`/`m`/`g`/`t` (1024-based), e.g. `4m`, `20m`, `1g`.
+Search limits are disabled by default. When a configured limit is reached, the search stops immediately and responses mark the result as possibly incomplete (`search_truncated` / `search_truncated_reason` in JSON and embedded page data, `X-Dufs-Search-Truncated` header, and a notice in the UI). This marker means the search stopped at a configured limit, not that an omitted match is known to exist; for example, reaching `search-max-results` marks the response even if the directory contains exactly that many matches.
 
 Advanced keys must be placed under `set:` in the configuration file; using them as top-level keys is reported as an error.
 
@@ -548,18 +558,13 @@ Your assets folder must contains a `index.html` file.
 
 > A customized 404.html page is also supported.
 
-Here are some Third-party customize UI project:
-
-- https://github.com/TransparentLC/dufs-material-assets
-- https://github.com/cercky/dufs_web
-- https://github.com/52funny/dufs-tabler-web
-- https://github.com/mikigo/dufs-shadcn-assets
+Third-party Web UI projects can be found via the [`dufs-webui`](https://github.com/search?q=topic%3Adufs-webui&type=repositories) topic on GitHub, such as [dufs-material-assets](https://github.com/TransparentLC/dufs-material-assets).
 
 </details>
 
 ## License
 
-Copyright (c) 2022-2024 dufs-developers.
+Copyright (c) 2022-2027 dufs-developers.
 
 dufs is made available under the terms of either the MIT License or the Apache License 2.0, at your option.
 

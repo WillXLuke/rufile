@@ -17,7 +17,6 @@ use anyhow::{anyhow, Result};
 use async_deflate_zip::{CompressionLevel, EntryOptions, ZipWriter};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bytes::Bytes;
-use chrono::{LocalResult, TimeZone, Utc};
 use futures_util::{pin_mut, TryStreamExt};
 use headers::{
     AcceptRanges, AccessControlAllowOrigin, CacheControl, ContentLength, ContentType, ETag,
@@ -34,6 +33,7 @@ use hyper::{
     },
     Method, StatusCode, Uri,
 };
+use jiff::{fmt::rfc2822::DateTimePrinter, Timestamp};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -484,7 +484,10 @@ impl Server {
         if has_query_flag(&query_params, "tokengen") {
             // A share token must not be able to mint another token, otherwise a
             // short-lived link could be renewed forever regardless of expiry.
-            if via_token {
+            // Token generation is only meaningful for GET/HEAD; other methods
+            // must not reach the handler, especially OPTIONS whose auth path
+            // intentionally skips ACL resolution.
+            if via_token || (method != Method::GET && method != Method::HEAD) {
                 self.auth_reject(&mut res, false)?;
                 return Ok(res);
             }
@@ -827,7 +830,8 @@ impl Server {
                     } else if is_miss {
                         status_not_found(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_copy(path, &req, &mut res).await?
+                        self.handle_copy(path, &req, user.as_deref(), &mut res)
+                            .await?
                     }
                 }
                 "MOVE" => {
@@ -840,7 +844,8 @@ impl Server {
                     } else if is_dir && Self::has_restricted_descendant(&access_paths) {
                         DufsErrorCode::ReadonlyDescendant.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_move(path, &req, &mut res).await?
+                        self.handle_move(path, &req, user.as_deref(), &mut res)
+                            .await?
                     }
                 }
                 "LOCK" => {
@@ -983,6 +988,7 @@ impl Server {
             head_only,
             user,
             access_paths,
+            None,
             res,
         )
         .await
@@ -1008,44 +1014,44 @@ impl Server {
                 .await;
         }
 
+        let mut truncation = None;
         if !head_only {
-            let path_buf = path.to_path_buf();
-            let hidden = Arc::new(self.args.hidden.to_vec());
-            let search = search.clone();
-            let prefix = self.relative_parts(path);
-
-            let search_paths = tokio::spawn(collect_dir_entries(
-                access_paths.clone(),
-                self.running.clone(),
-                path_buf,
-                hidden,
-                self.args.external_symlinks,
-                self.args.serve_path.clone(),
-                self.args.auth.clone(),
-                user.clone(),
-                move |x| get_file_name(x.path()).to_lowercase().contains(&search),
-            ))
-            .await?;
-
-            for search_path in search_paths.into_iter() {
-                let Ok(Some(mut item)) = self.to_pathitem(search_path.as_path(), path).await else {
-                    continue;
-                };
-                let Some(access) = self
-                    .entry_access(
-                        &access_paths,
-                        &search_path,
-                        &item.name,
-                        &prefix,
+            let max_results =
+                (self.args.set.search_max_results > 0).then_some(self.args.set.search_max_results);
+            let max_entries =
+                (self.args.set.search_max_entries > 0).then_some(self.args.set.search_max_entries);
+            let timeout =
+                (!self.args.set.search_timeout.is_zero()).then_some(self.args.set.search_timeout);
+            truncation = if let Some(timeout) = timeout {
+                match tokio::time::timeout(
+                    timeout,
+                    self.collect_search_results(
+                        path,
+                        &search,
                         user.as_deref(),
-                    )
-                    .await
-                else {
-                    continue;
-                };
-                self.set_item_access(&mut item, access);
-                paths.push(item);
-            }
+                        &access_paths,
+                        max_results,
+                        max_entries,
+                        &mut paths,
+                    ),
+                )
+                .await
+                {
+                    Ok(reason) => reason,
+                    Err(_) => Some(SearchTruncationReason::Timeout),
+                }
+            } else {
+                self.collect_search_results(
+                    path,
+                    &search,
+                    user.as_deref(),
+                    &access_paths,
+                    max_results,
+                    max_entries,
+                    &mut paths,
+                )
+                .await
+            };
         }
         self.send_index(
             path,
@@ -1055,9 +1061,69 @@ impl Server {
             head_only,
             user,
             access_paths,
+            truncation,
             res,
         )
         .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn collect_search_results(
+        &self,
+        path: &Path,
+        search: &str,
+        user: Option<&str>,
+        access_paths: &GuardedAccess,
+        max_results: Option<usize>,
+        max_entries: Option<usize>,
+        paths: &mut Vec<PathItem>,
+    ) -> Option<SearchTruncationReason> {
+        let hidden = Arc::new(self.args.hidden.to_vec());
+        let search = search.to_owned();
+        let prefix = self.relative_parts(path);
+        let entries = stream_dir_entries(
+            access_paths.clone(),
+            self.running.clone(),
+            path.to_path_buf(),
+            hidden,
+            self.args.external_symlinks,
+            self.args.serve_path.clone(),
+            self.args.auth.clone(),
+            user.map(ToOwned::to_owned),
+            max_entries,
+            move |x| get_file_name(x.path()).to_lowercase().contains(&search),
+        );
+        pin_mut!(entries);
+        while let Some(item) = futures_util::StreamExt::next(&mut entries).await {
+            let search_entry = match item {
+                DirEntryStreamItem::Entry(path) => path,
+                DirEntryStreamItem::LimitReached => {
+                    return Some(SearchTruncationReason::MaxEntries);
+                }
+            };
+            let Ok(Some(mut item)) = self.to_pathitem(search_entry.as_path(), path).await else {
+                continue;
+            };
+            let Some(access) = self
+                .entry_access(access_paths, &search_entry, &item.name, &prefix, user)
+                .await
+            else {
+                continue;
+            };
+            if access.perm.indexonly() && !item.is_dir() {
+                continue;
+            }
+            self.set_item_access(&mut item, access);
+            paths.push(item);
+            if max_results.is_some_and(|max| paths.len() >= max) {
+                // Stop as soon as the result limit is reached instead of
+                // scanning the rest of the tree for another matching entry.
+                // This means a search with exactly `max` matches is still
+                // conservatively reported as possibly incomplete.
+                return Some(SearchTruncationReason::MaxResults);
+            }
+        }
+        None
     }
 
     async fn handle_zip_dir(
@@ -1744,8 +1810,14 @@ impl Server {
         Ok(())
     }
 
-    async fn handle_copy(&self, path: &Path, req: &HeadRequest, res: &mut Response) -> Result<()> {
-        let dest = match self.extract_dest(req, res).await {
+    async fn handle_copy(
+        &self,
+        path: &Path,
+        req: &HeadRequest,
+        user: Option<&str>,
+        res: &mut Response,
+    ) -> Result<()> {
+        let dest = match self.extract_dest(req, user, res).await {
             Some(dest) => dest,
             None => {
                 return Ok(());
@@ -1802,8 +1874,14 @@ impl Server {
         Ok(())
     }
 
-    async fn handle_move(&self, path: &Path, req: &HeadRequest, res: &mut Response) -> Result<()> {
-        let dest = match self.extract_dest(req, res).await {
+    async fn handle_move(
+        &self,
+        path: &Path,
+        req: &HeadRequest,
+        user: Option<&str>,
+        res: &mut Response,
+    ) -> Result<()> {
+        let dest = match self.extract_dest(req, user, res).await {
             Some(dest) => dest,
             None => {
                 return Ok(());
@@ -1859,7 +1937,7 @@ impl Server {
         let token = if auth {
             format!("opaquelocktoken:{}", Uuid::new_v4())
         } else {
-            Utc::now().timestamp().to_string()
+            Timestamp::now().as_second().to_string()
         };
 
         res.headers_mut().insert(
@@ -1904,8 +1982,15 @@ impl Server {
         head_only: bool,
         user: Option<String>,
         access_paths: GuardedAccess,
+        truncation: Option<SearchTruncationReason>,
         res: &mut Response,
     ) -> Result<()> {
+        if let Some(reason) = truncation {
+            res.headers_mut().insert(
+                "x-dufs-search-truncated",
+                HeaderValue::from_static(reason.as_str()),
+            );
+        }
         let sort = query_params
             .get("sort")
             .and_then(|v| v.parse::<SortBy>().ok())
@@ -1968,6 +2053,8 @@ impl Server {
             auth: self.args.auth.has_users(),
             user,
             paths,
+            search_truncated: truncation.map(|_| true),
+            search_truncated_reason: truncation,
         };
         let output = if has_query_flag(query_params, "json") {
             res.headers_mut()
@@ -2241,7 +2328,12 @@ impl Server {
             .unwrap_or_default()
     }
 
-    async fn extract_dest(&self, req: &HeadRequest, res: &mut Response) -> Option<PathBuf> {
+    async fn extract_dest(
+        &self,
+        req: &HeadRequest,
+        user: Option<&str>,
+        res: &mut Response,
+    ) -> Option<PathBuf> {
         let headers = req.headers();
         let dest_path = match self
             .extract_destination_header(headers)
@@ -2254,37 +2346,20 @@ impl Server {
             }
         };
 
-        let authorization = headers.get(AUTHORIZATION);
-        let request_target = req.uri().to_string();
         let guard = self
             .args
             .auth
-            .guard(
-                &dest_path,
-                req.method(),
-                &request_target,
-                authorization,
-                None,
-                false,
-                &self.args.serve_path,
-                self.args.set.digest_auth_timeout,
-            )
+            .guard_for(user, &dest_path, req.method(), &self.args.serve_path)
             .await;
 
-        match guard {
-            (_, Some(access_paths), _, _)
-                if req.method().as_str() == "MOVE"
-                    && Self::has_restricted_descendant(&access_paths) =>
-            {
-                DufsErrorCode::ReadonlyDescendant.respond(res);
-                return None;
-            }
-            (_, Some(_), _, _) => {}
-            _ => {
-                DufsErrorCode::Forbidden.respond(res);
-                return None;
-            }
+        let Some(access_paths) = guard else {
+            DufsErrorCode::Forbidden.respond(res);
+            return None;
         };
+        if req.method().as_str() == "MOVE" && Self::has_restricted_descendant(&access_paths) {
+            DufsErrorCode::ReadonlyDescendant.respond(res);
+            return None;
+        }
 
         let dest = match self.resolve_fs_path(&dest_path).await {
             FsPathResolution::Found(dest) => dest,
@@ -2471,6 +2546,12 @@ impl Server {
             else {
                 return;
             };
+            // An index-only regular file is only a traversal node for a
+            // configured descendant rule; direct requests to it are denied,
+            // so do not expose it or its metadata in listings either.
+            if access.perm.indexonly() && !item.is_dir() {
+                return;
+            }
             self.set_item_access(&mut item, access);
             paths.push(item);
         }
@@ -2636,6 +2717,24 @@ pub enum DataKind {
     View,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchTruncationReason {
+    MaxResults,
+    MaxEntries,
+    Timeout,
+}
+
+impl SearchTruncationReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MaxResults => "max_results",
+            Self::MaxEntries => "max_entries",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct IndexData {
     pub href: String,
@@ -2652,6 +2751,10 @@ pub struct IndexData {
     pub auth: bool,
     pub user: Option<String>,
     pub paths: Vec<PathItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_truncated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_truncated_reason: Option<SearchTruncationReason>,
 }
 
 #[derive(Debug, Serialize, Eq, PartialEq, Ord, PartialOrd)]
@@ -2672,10 +2775,10 @@ impl PathItem {
     }
 
     pub fn to_dav_xml(&self, prefix: &str) -> String {
-        let mtime = match Utc.timestamp_millis_opt(self.mtime as i64) {
-            LocalResult::Single(v) => format!("{}", v.format("%a, %d %b %Y %H:%M:%S GMT")),
-            _ => String::new(),
-        };
+        let mtime = Timestamp::from_millisecond(self.mtime as i64)
+            .ok()
+            .and_then(|v| DateTimePrinter::new().timestamp_to_rfc9110_string(&v).ok())
+            .unwrap_or_default();
         let mut href = encode_uri(&format!("{}{}", prefix, self.name));
         if self.is_dir() && !href.ends_with('/') {
             href.push('/');
@@ -2975,6 +3078,7 @@ async fn zip_dir<W: AsyncWrite + Unpin>(
         serve_path,
         auth,
         user,
+        None,
         move |x| {
             // Include both files and directories. Symbolic links are already
             // resolved by `follow_links`, so `file_type` reports the target's
@@ -2988,7 +3092,10 @@ async fn zip_dir<W: AsyncWrite + Unpin>(
     pin_mut!(entries);
     let mut zip = ZipWriter::new(&mut *writer).with_compression_level(compression);
     let mut names = ArchivePathMapper::new();
-    while let Some(zip_path) = futures_util::StreamExt::next(&mut entries).await {
+    while let Some(item) = futures_util::StreamExt::next(&mut entries).await {
+        let DirEntryStreamItem::Entry(zip_path) = item else {
+            break;
+        };
         let relative = match zip_path
             .strip_prefix(dir)
             .ok()
@@ -3180,10 +3287,13 @@ fn set_content_disposition(res: &mut Response, inline: bool, filename: &str) -> 
     let value = if filename.is_ascii() {
         HeaderValue::from_str(&format!("{kind}; filename=\"{quoted}\"",))?
     } else {
-        HeaderValue::from_str(&format!(
-            "{kind}; filename=\"{quoted}\"; filename*=UTF-8''{}",
-            encode_uri(&filename),
-        ))?
+        HeaderValue::from_bytes(
+            format!(
+                "{kind}; filename=\"{quoted}\"; filename*=UTF-8''{}",
+                encode_uri(&filename),
+            )
+            .as_bytes(),
+        )?
     };
     res.headers_mut().insert(CONTENT_DISPOSITION, value);
     Ok(())
@@ -3278,6 +3388,14 @@ fn has_query_flag(query_params: &HashMap<String, String>, name: &str) -> bool {
         .unwrap_or_default()
 }
 
+#[derive(Debug)]
+enum DirEntryStreamItem {
+    Entry(PathBuf),
+    LimitReached,
+}
+
+const DIR_ENTRY_YIELD_INTERVAL: usize = 64;
+
 fn stream_dir_entries<F>(
     access_paths: GuardedAccess,
     running: Arc<AtomicBool>,
@@ -3287,18 +3405,37 @@ fn stream_dir_entries<F>(
     serve_path: PathBuf,
     auth: AccessControl,
     user: Option<String>,
+    max_entries: Option<usize>,
     include_entry: F,
-) -> impl futures_util::Stream<Item = PathBuf>
+) -> impl futures_util::Stream<Item = DirEntryStreamItem>
 where
     F: Fn(&DirEntry) -> bool,
 {
     async_stream::stream! {
-        for dir in access_paths.entry_paths(&path) {
+        let mut entries_visited = 0usize;
+        'walk: for dir in access_paths.entry_paths(&path) {
             let mut it = WalkDir::new(&dir).follow_links(true).into_iter();
             it.next();
-            while let Some(entry) = it.next() {
-                if !running.load(atomic::Ordering::SeqCst) {
+            loop {
+                if max_entries.is_some_and(|max| entries_visited >= max) {
+                    // Check whether there is another entry before reporting the
+                    // limit, so a tree that ends exactly at the budget is
+                    // considered complete.
+                    if it.next().is_some() {
+                        yield DirEntryStreamItem::LimitReached;
+                        break 'walk;
+                    }
                     break;
+                }
+                let Some(entry) = it.next() else {
+                    break;
+                };
+                entries_visited += 1;
+                if entries_visited.is_multiple_of(DIR_ENTRY_YIELD_INTERVAL) {
+                    tokio::task::yield_now().await;
+                }
+                if !running.load(atomic::Ordering::SeqCst) {
+                    break 'walk;
                 }
                 let entry = match entry {
                     Ok(v) => v,
@@ -3367,36 +3504,8 @@ where
                 if !include_entry(&entry) {
                     continue;
                 }
-                yield entry_path.to_path_buf();
+                yield DirEntryStreamItem::Entry(entry_path.to_path_buf());
             }
         }
     }
-}
-
-async fn collect_dir_entries<F>(
-    access_paths: GuardedAccess,
-    running: Arc<AtomicBool>,
-    path: PathBuf,
-    hidden: Arc<Vec<String>>,
-    follow_symlinks: bool,
-    serve_path: PathBuf,
-    auth: AccessControl,
-    user: Option<String>,
-    include_entry: F,
-) -> Vec<PathBuf>
-where
-    F: Fn(&DirEntry) -> bool,
-{
-    futures_util::StreamExt::collect(stream_dir_entries(
-        access_paths,
-        running,
-        path,
-        hidden,
-        follow_symlinks,
-        serve_path,
-        auth,
-        user,
-        include_entry,
-    ))
-    .await
 }
