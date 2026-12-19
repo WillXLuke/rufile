@@ -404,3 +404,128 @@ svg {
     min-width: 400px;
   }
 }
+
+@media (max-width: 720px) {
+  body {
+    min-width: 0;
+  }
+
+  .head {
+    padding: 0.55em 0.8em;
+    gap: 0.35em 0.6em;
+  }
+
+  .brand {
+    font-size: 1.1em;
+  }
+
+  .breadcrumb {
+    font-size: 1em;
+  }
+
+  .main {
+    padding: 0.8em 0.7em 1.5em;
+  }
+
+  .searchbar {
+    width: 100%;
+  }
+
+  .paths-table {
+    display: block;
+    border: none;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  .paths-table thead {
+    display: none;
+  }
+
+  .paths-table tbody {
+    display: block;
+  }
+
+  .paths-table tbody tr {
+    display: grid;
+    grid-template-columns: 1.4em auto auto 1fr;
+    grid-template-areas:
+      "icon name name name"
+      ". mtime size size"
+      ". actions actions actions";
+    column-gap: 0.45em;
+    row-gap: 0.3em;
+    padding: 0.65em 0.75em;
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    margin-bottom: 0.6em;
+  }
+
+  .paths-table tbody tr:hover {
+    background-color: var(--bg-primary);
+  }
+
+  .paths-table td {
+    border-bottom: none;
+    padding: 0;
+  }
+
+  .paths-table td.cell-icon {
+    grid-area: icon;
+  }
+
+  .paths-table td.cell-name {
+    grid-area: name;
+    min-width: 0;
+  }
+
+  .paths-table td.cell-name a {
+    max-width: none;
+    min-width: 0;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .paths-table td.cell-mtime {
+    grid-area: mtime;
+    text-align: left;
+  }
+
+  .paths-table td.cell-size {
+    grid-area: size;
+    text-align: left;
+    padding-left: 0.8em;
+  }
+
+  .paths-table td.cell-actions {
+    grid-area: actions;
+    text-align: left;
+    padding-left: 0;
+    padding-top: 0.2em;
+    white-space: nowrap;
+  }
+
+  .path svg {
+    vertical-align: middle;
+  }
+
+  .path a {
+    max-width: none;
+  }
+
+  .uploaders-table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .editor {
+    height: calc(100vh - 4.5rem);
+  }
+
+  .zip-status {
+    left: 0.7em;
+    right: 0.7em;
+    bottom: 0.7em;
+    max-width: none;
+  }
+}

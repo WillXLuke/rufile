@@ -69,13 +69,13 @@ dufs /downloads --bind 0.0.0.0 --port 5000 --local-auth
 Prebuilt packages are published on the fork's
 [Releases page](https://github.com/WillXLuke/rufile/releases):
 
-- `dufs_0.1.1_amd64.deb` (x86_64)
-- `dufs_0.1.1_arm64.deb` (aarch64)
+- `dufs_0.1.2_amd64.deb` (x86_64)
+- `dufs_0.1.2_arm64.deb` (aarch64)
 
 Install and start:
 
 ```sh
-sudo dpkg -i dufs_0.1.1_<arch>.deb
+sudo dpkg -i dufs_0.1.2_<arch>.deb
 sudo systemctl enable --now dufs
 ```
 

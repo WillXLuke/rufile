@@ -12,6 +12,8 @@
   const $dropOverlay = document.getElementById("drop-overlay");
   const $uploadInput = document.getElementById("upload-input");
   const $selectAll = document.getElementById("select-all");
+  const $selectAllMobile = document.getElementById("select-all-mobile");
+  const $btnDownloadSelected = document.getElementById("btn-download-selected");
   const $btnCopy = document.getElementById("btn-copy");
   const $btnCut = document.getElementById("btn-cut");
   const $btnPaste = document.getElementById("btn-paste");
@@ -178,11 +180,18 @@
         load(parentPath);
       });
       parentWrap.appendChild(parentLink);
+      parentNameTd.className = "col-name-cell";
       parentNameTd.appendChild(parentWrap);
       tr.appendChild(parentNameTd);
-      tr.appendChild(document.createElement("td"));
-      tr.appendChild(document.createElement("td"));
-      tr.appendChild(document.createElement("td"));
+      const parentMtime = document.createElement("td");
+      parentMtime.className = "col-mtime-cell";
+      tr.appendChild(parentMtime);
+      const parentSize = document.createElement("td");
+      parentSize.className = "col-size-cell";
+      tr.appendChild(parentSize);
+      const parentActions = document.createElement("td");
+      parentActions.className = "col-actions-cell";
+      tr.appendChild(parentActions);
       $list.appendChild(tr);
     }
 
@@ -216,6 +225,7 @@
       tr.appendChild(selectTd);
 
       const nameTd = document.createElement("td");
+      nameTd.className = "col-name-cell";
       const nameWrap = document.createElement("div");
       nameWrap.className = "name-cell";
       const icon = document.createElement("span");
@@ -251,12 +261,12 @@
       tr.appendChild(nameTd);
 
       const mtimeTd = document.createElement("td");
-      mtimeTd.className = "mtime";
+      mtimeTd.className = "mtime col-mtime-cell";
       mtimeTd.textContent = formatMtime(entry.mtime);
       tr.appendChild(mtimeTd);
 
       const sizeTd = document.createElement("td");
-      sizeTd.className = "size";
+      sizeTd.className = "size col-size-cell";
       if (dir) {
         const count = Number(entry.size) || 0;
         sizeTd.textContent = `${count} ${count === 1 ? "item" : "items"}`;
@@ -267,6 +277,7 @@
       tr.appendChild(sizeTd);
 
       const actionsTd = document.createElement("td");
+      actionsTd.className = "col-actions-cell";
       const actions = document.createElement("div");
       actions.className = "actions";
 
@@ -362,11 +373,19 @@
   function updateSelectionUi() {
     const rows = Array.from(document.querySelectorAll(".row-select"));
     const checked = rows.filter((row) => row.checked).length;
+    const allChecked = rows.length > 0 && checked === rows.length;
+    const partial = checked > 0 && checked < rows.length;
     if ($selectAll) {
-      $selectAll.checked = rows.length > 0 && checked === rows.length;
-      $selectAll.indeterminate = checked > 0 && checked < rows.length;
+      $selectAll.checked = allChecked;
+      $selectAll.indeterminate = partial;
       $selectAll.disabled = rows.length === 0;
     }
+    if ($selectAllMobile) {
+      $selectAllMobile.checked = allChecked;
+      $selectAllMobile.indeterminate = partial;
+      $selectAllMobile.disabled = rows.length === 0;
+    }
+    $btnDownloadSelected.disabled = selected.size === 0;
     $btnCopy.disabled = selected.size === 0;
     $btnCut.disabled = selected.size === 0;
     $btnPaste.disabled = !clipboard || clipboard.items.length === 0;
@@ -536,29 +555,63 @@
     link.remove();
     setStatus(`Zipping ${entry.name}...`);
     const progressUrl = `${BASE}__dufs__/zip-progress/${zid}`;
-    const poll = async () => {
-      try {
-        const res = await fetch(fetchUrl(progressUrl), { cache: "no-store" });
-        if (res.ok) {
-          const p = await res.json();
-          if (p.failed) {
-            setStatus(`Failed to zip ${entry.name}`, "error");
-            return;
+    return new Promise((resolve) => {
+      const poll = async () => {
+        try {
+          const res = await fetch(fetchUrl(progressUrl), { cache: "no-store" });
+          if (res.ok) {
+            const p = await res.json();
+            if (p.failed) {
+              setStatus(`Failed to zip ${entry.name}`, "error");
+              resolve();
+              return;
+            }
+            if (p.finished) {
+              setStatus(`Zipping complete — download started (${entry.name}.zip)`, "ok");
+              resolve();
+              return;
+            }
+            setStatus(
+              `Zipping ${entry.name}: ${p.percent}% (${p.files_done}/${p.files_total} files)`
+            );
           }
-          if (p.finished) {
-            setStatus(`Zipping complete — download started (${entry.name}.zip)`, "ok");
-            return;
-          }
-          setStatus(
-            `Zipping ${entry.name}: ${p.percent}% (${p.files_done}/${p.files_total} files)`
-          );
+        } catch (_error) {
+          // keep polling
         }
-      } catch (_error) {
-        // keep polling
+        setTimeout(poll, 300);
+      };
+      setTimeout(poll, 200);
+    });
+  }
+
+  async function downloadSelected() {
+    const items = selectedEntries();
+    if (items.length === 0) {
+      return;
+    }
+    let files = 0;
+    let folders = 0;
+    setStatus(`Starting downloads for ${items.length} item(s)...`);
+    for (const item of items) {
+      if (item.isDir) {
+        folders++;
+        await downloadFolderZip({ name: item.name }, item.path);
+      } else {
+        files++;
+        const link = document.createElement("a");
+        link.href = publicUrl(item.path, false);
+        link.download = item.name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        await new Promise((resolve) => setTimeout(resolve, 150));
       }
-      setTimeout(poll, 300);
-    };
-    setTimeout(poll, 200);
+    }
+    setStatus(
+      `Download started for ${files} file(s)` +
+        (folders ? ` and ${folders} zipped folder(s)` : ""),
+      "ok"
+    );
   }
 
   function uploadWithProgress(url, file, onProgress) {
@@ -839,23 +892,28 @@
   });
   document.getElementById("btn-new-folder").addEventListener("click", createFolder);
   document.getElementById("btn-refresh").addEventListener("click", () => load(state.path));
+  $btnDownloadSelected.addEventListener("click", downloadSelected);
   $btnCopy.addEventListener("click", () => copySelection("copy"));
   $btnCut.addEventListener("click", () => copySelection("cut"));
   $btnPaste.addEventListener("click", pasteClipboard);
   $btnDeleteSelected.addEventListener("click", deleteSelected);
-  $selectAll.addEventListener("change", () => {
+  const toggleSelectAll = (source) => {
     const rowCheckboxes = Array.from(document.querySelectorAll(".row-select"));
     selected.clear();
     rowCheckboxes.forEach((checkbox) => {
-      checkbox.checked = $selectAll.checked;
+      checkbox.checked = source.checked;
     });
-    if ($selectAll.checked) {
+    if (source.checked) {
       for (const entry of state.entries) {
         selected.add(joinPath(state.path, entry.name));
       }
     }
     updateSelectionUi();
-  });
+  };
+  $selectAll.addEventListener("change", () => toggleSelectAll($selectAll));
+  $selectAllMobile.addEventListener("change", () =>
+    toggleSelectAll($selectAllMobile)
+  );
 
   function hasFileDrag(event) {
     return (
