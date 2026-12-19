@@ -30,8 +30,11 @@
         <button id="btn-upload" class="btn primary" type="button">Upload files</button>
         <input type="file" id="upload-input" multiple hidden />
         <button id="btn-new-folder" class="btn" type="button">New folder</button>
-        <button id="btn-new-file" class="btn" type="button">New file</button>
         <button id="btn-refresh" class="btn" type="button">Refresh</button>
+        <span class="toolbar-sep"></span>
+        <button id="btn-copy" class="btn" type="button" disabled>Copy</button>
+        <button id="btn-cut" class="btn" type="button" disabled>Cut</button>
+        <button id="btn-paste" class="btn" type="button" disabled>Paste</button>
       </div>
       <div class="status" id="status" role="status"></div>
     </section>
@@ -42,6 +45,7 @@
       <table class="files">
         <thead>
           <tr>
+            <th class="col-select"><input type="checkbox" id="select-all" title="Select all" /></th>
             <th class="col-name">Name</th>
             <th class="col-mtime">Last Modified</th>
             <th class="col-size">Size</th>

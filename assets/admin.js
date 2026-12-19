@@ -14,9 +14,15 @@
   const $overlay = document.getElementById("editor-overlay");
   const $editorTitle = document.getElementById("editor-title");
   const $editorText = document.getElementById("editor-text");
+  const $selectAll = document.getElementById("select-all");
+  const $btnCopy = document.getElementById("btn-copy");
+  const $btnCut = document.getElementById("btn-cut");
+  const $btnPaste = document.getElementById("btn-paste");
 
   let state = { path: "", entries: [] };
   let editPath = null;
+  let selected = new Set();
+  let clipboard = null;
 
   const ICON_DIR = `<svg width="16" height="16" viewBox="0 0 14 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M13 4H7V3c0-.66-.31-1-1-1H1c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1V5c0-.55-.45-1-1-1zM6 4H1V3h5v1z"/></svg>`;
   const ICON_LINK = `<svg width="16" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8.5 1H1c-.55 0-1 .45-1 1v12c0 .55.45 1 1 1h10c.55 0 1-.45 1-1V4.5L8.5 1zM11 14H1V2h7l3 3v9z"/></svg>`;
@@ -131,6 +137,12 @@
     }
   }
 
+  function randomToken() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   function renderList() {
     $list.textContent = "";
     const entries = [...state.entries].sort((a, b) => {
@@ -142,8 +154,44 @@
       return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
     });
 
+    if (state.path) {
+      const parentPath = state.path.includes("/")
+        ? state.path.slice(0, state.path.lastIndexOf("/"))
+        : "";
+      const tr = document.createElement("tr");
+      tr.className = "parent-row";
+
+      const selectTd = document.createElement("td");
+      selectTd.className = "col-select";
+      tr.appendChild(selectTd);
+
+      const parentNameTd = document.createElement("td");
+      const parentWrap = document.createElement("div");
+      parentWrap.className = "name-cell";
+      const parentIcon = document.createElement("span");
+      parentIcon.className = "icon";
+      parentIcon.innerHTML = ICON_DIR;
+      parentWrap.appendChild(parentIcon);
+      const parentLink = document.createElement("a");
+      parentLink.href = "#";
+      parentLink.textContent = "..";
+      parentLink.title = "Parent folder";
+      parentLink.addEventListener("click", (event) => {
+        event.preventDefault();
+        load(parentPath);
+      });
+      parentWrap.appendChild(parentLink);
+      parentNameTd.appendChild(parentWrap);
+      tr.appendChild(parentNameTd);
+      tr.appendChild(document.createElement("td"));
+      tr.appendChild(document.createElement("td"));
+      tr.appendChild(document.createElement("td"));
+      $list.appendChild(tr);
+    }
+
     if (entries.length === 0) {
       $empty.classList.remove("hidden");
+      updateSelectionUi();
       return;
     }
     $empty.classList.add("hidden");
@@ -152,6 +200,23 @@
       const dir = isDirEntry(entry);
       const fullPath = joinPath(state.path, entry.name);
       const tr = document.createElement("tr");
+
+      const selectTd = document.createElement("td");
+      selectTd.className = "col-select";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "row-select";
+      checkbox.checked = selected.has(fullPath);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          selected.add(fullPath);
+        } else {
+          selected.delete(fullPath);
+        }
+        updateSelectionUi();
+      });
+      selectTd.appendChild(checkbox);
+      tr.appendChild(selectTd);
 
       const nameTd = document.createElement("td");
       const nameWrap = document.createElement("div");
@@ -182,8 +247,6 @@
         link.href = publicUrl(fullPath, false);
         link.textContent = entry.name;
         link.title = "Download file";
-        link.target = "_blank";
-        link.rel = "noopener";
         link.download = entry.name;
         nameWrap.appendChild(link);
       }
@@ -210,12 +273,16 @@
       const actions = document.createElement("div");
       actions.className = "actions";
 
-      if (!dir) {
+      if (dir) {
+        actions.appendChild(
+          makeButton("Download", "btn small", () =>
+            downloadFolderZip(entry, fullPath)
+          )
+        );
+      } else {
         const download = document.createElement("a");
         download.className = "btn small";
         download.href = publicUrl(fullPath, false);
-        download.target = "_blank";
-        download.rel = "noopener";
         download.download = entry.name;
         download.textContent = "Download";
         actions.appendChild(download);
@@ -235,6 +302,7 @@
       tr.appendChild(actionsTd);
       $list.appendChild(tr);
     }
+    updateSelectionUi();
   }
 
   function fetchUrl(url) {
@@ -252,6 +320,7 @@
       }
       const data = await res.json();
       state = { path, entries: Array.isArray(data.paths) ? data.paths : [] };
+      selected.clear();
       renderCrumbs();
       renderList();
       setStatus("");
@@ -292,6 +361,170 @@
       return false;
     }
     return true;
+  }
+
+  function updateSelectionUi() {
+    const rows = Array.from(document.querySelectorAll(".row-select"));
+    const checked = rows.filter((row) => row.checked).length;
+    if ($selectAll) {
+      $selectAll.checked = rows.length > 0 && checked === rows.length;
+      $selectAll.indeterminate = checked > 0 && checked < rows.length;
+      $selectAll.disabled = rows.length === 0;
+    }
+    $btnCopy.disabled = selected.size === 0;
+    $btnCut.disabled = selected.size === 0;
+    $btnPaste.disabled = !clipboard || clipboard.items.length === 0;
+  }
+
+  function selectedEntries() {
+    return state.entries
+      .filter((entry) => selected.has(joinPath(state.path, entry.name)))
+      .map((entry) => ({
+        name: entry.name,
+        path: joinPath(state.path, entry.name),
+        isDir: isDirEntry(entry),
+      }));
+  }
+
+  function copySelection(mode) {
+    const items = selectedEntries();
+    if (items.length === 0) {
+      return;
+    }
+    clipboard = { mode, items };
+    selected.clear();
+    renderList();
+    setStatus(
+      `${mode === "copy" ? "Copied" : "Cut"} ${items.length} item(s). Open the destination folder and click Paste.`
+    );
+  }
+
+  async function copyEntryRecursive(srcPath, destPath, isDir) {
+    if (isDir) {
+      setStatus(`Copying folder ${srcPath}...`);
+      try {
+        await apiRequest(adminUrl(destPath), { method: "MKCOL" });
+      } catch (_error) {
+        // destination folder may already exist
+      }
+      const res = await fetch(fetchUrl(dirListingUrl(srcPath)), {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      for (const child of data.paths || []) {
+        const childIsDir = isDirEntry(child);
+        await copyEntryRecursive(
+          joinPath(srcPath, child.name),
+          joinPath(destPath, child.name),
+          childIsDir
+        );
+      }
+    } else {
+      setStatus(`Copying ${srcPath}...`);
+      const res = await fetch(fetchUrl(publicUrl(srcPath, false)), {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      await apiRequest(adminUrl(destPath), { method: "PUT", body: blob });
+    }
+  }
+
+  async function pasteClipboard() {
+    if (!clipboard || clipboard.items.length === 0) {
+      return;
+    }
+    const { mode, items } = clipboard;
+    let ok = 0;
+    let failed = 0;
+    for (const item of items) {
+      const destPath = joinPath(state.path, item.name);
+      if (destPath === item.path) {
+        continue;
+      }
+      if (
+        item.isDir &&
+        (state.path === item.path || state.path.startsWith(item.path + "/"))
+      ) {
+        alert(`Cannot paste folder \`${item.name}\` into itself`);
+        continue;
+      }
+      const exists = state.entries.some((entry) => entry.name === item.name);
+      if (exists && !confirm(`\`${item.name}\` already exists here. Replace it?`)) {
+        continue;
+      }
+      try {
+        if (exists) {
+          await apiRequest(adminUrl(destPath), { method: "DELETE" });
+        }
+        if (mode === "cut") {
+          setStatus(`Moving ${item.path}...`);
+          const destination =
+            window.location.origin + publicUrl(destPath, false);
+          await apiRequest(adminUrl(item.path), {
+            method: "MOVE",
+            headers: { Destination: destination },
+          });
+        } else {
+          await copyEntryRecursive(item.path, destPath, item.isDir);
+        }
+        ok++;
+      } catch (error) {
+        failed++;
+        alert(`Failed to paste \`${item.name}\`: ${error.message}`);
+      }
+    }
+    if (mode === "cut") {
+      clipboard = null;
+    }
+    await load(state.path);
+    setStatus(
+      `Pasted ${ok} item(s)` + (failed ? `, ${failed} failed` : ""),
+      failed ? "error" : "ok"
+    );
+  }
+
+  async function downloadFolderZip(entry, fullPath) {
+    const zid = randomToken();
+    const url = new URL(publicUrl(fullPath, true), window.location.origin);
+    url.searchParams.set("zip", "");
+    url.searchParams.set("zid", zid);
+    const link = document.createElement("a");
+    link.href = url.href;
+    link.download = `${entry.name}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setStatus(`Zipping ${entry.name}...`);
+    const progressUrl = `${BASE}__dufs__/zip-progress/${zid}`;
+    const poll = async () => {
+      try {
+        const res = await fetch(fetchUrl(progressUrl), { cache: "no-store" });
+        if (res.ok) {
+          const p = await res.json();
+          if (p.failed) {
+            setStatus(`Failed to zip ${entry.name}`, "error");
+            return;
+          }
+          if (p.finished) {
+            setStatus(`Zipping complete — download started (${entry.name}.zip)`, "ok");
+            return;
+          }
+          setStatus(
+            `Zipping ${entry.name}: ${p.percent}% (${p.files_done}/${p.files_total} files)`
+          );
+        }
+      } catch (_error) {
+        // keep polling
+      }
+      setTimeout(poll, 300);
+    };
+    setTimeout(poll, 200);
   }
 
   function uploadWithProgress(url, file, onProgress) {
@@ -491,25 +724,6 @@
     }
   }
 
-  async function createFile() {
-    const name = prompt("File name");
-    if (name === null) {
-      return;
-    }
-    if (!validName(name)) {
-      alert("Invalid file name");
-      return;
-    }
-    const target = joinPath(state.path, name);
-    try {
-      await apiRequest(adminUrl(target), { method: "PUT", body: "" });
-      await load(state.path);
-      await openEditor(target);
-    } catch (error) {
-      alert(`Failed to create file: ${error.message}`);
-    }
-  }
-
   async function renameEntry(entry, oldPath) {
     const input = prompt("New path (relative to server root)", `/${oldPath}`);
     if (input === null) {
@@ -604,8 +818,23 @@
     $uploadInput.value = "";
   });
   document.getElementById("btn-new-folder").addEventListener("click", createFolder);
-  document.getElementById("btn-new-file").addEventListener("click", createFile);
   document.getElementById("btn-refresh").addEventListener("click", () => load(state.path));
+  $btnCopy.addEventListener("click", () => copySelection("copy"));
+  $btnCut.addEventListener("click", () => copySelection("cut"));
+  $btnPaste.addEventListener("click", pasteClipboard);
+  $selectAll.addEventListener("change", () => {
+    const rowCheckboxes = Array.from(document.querySelectorAll(".row-select"));
+    selected.clear();
+    rowCheckboxes.forEach((checkbox) => {
+      checkbox.checked = $selectAll.checked;
+    });
+    if ($selectAll.checked) {
+      for (const entry of state.entries) {
+        selected.add(joinPath(state.path, entry.name));
+      }
+    }
+    updateSelectionUi();
+  });
   document.getElementById("editor-save").addEventListener("click", saveEditor);
   document.getElementById("editor-cancel").addEventListener("click", closeEditor);
   $editorText.addEventListener("keydown", (event) => {

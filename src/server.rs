@@ -44,10 +44,10 @@ use std::fs::Metadata;
 use std::io::SeekFrom;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR};
-use std::sync::atomic::{self, AtomicBool};
-use std::sync::Arc;
-use std::time::SystemTime;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWrite};
+use std::sync::atomic::{self, AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::{fs, io};
 
 use tokio_util::io::{ReaderStream, StreamReader};
@@ -72,6 +72,91 @@ const INDEX_NAME: &str = "index.html";
 const BUF_SIZE: usize = 65536;
 const HEALTH_CHECK_PATH: &str = "__dufs__/health";
 pub const MAX_SUBPATHS_COUNT: u64 = 1000;
+
+struct ZipJob {
+    total_bytes: AtomicU64,
+    total_files: AtomicUsize,
+    done_bytes: AtomicU64,
+    done_files: AtomicUsize,
+    current: Mutex<String>,
+    finished: AtomicBool,
+    failed: AtomicBool,
+}
+
+impl ZipJob {
+    fn new() -> Self {
+        Self {
+            total_bytes: AtomicU64::new(0),
+            total_files: AtomicUsize::new(0),
+            done_bytes: AtomicU64::new(0),
+            done_files: AtomicUsize::new(0),
+            current: Mutex::new(String::new()),
+            finished: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        }
+    }
+}
+
+static ZIP_JOBS: OnceLock<Mutex<HashMap<String, (Arc<ZipJob>, Instant)>>> = OnceLock::new();
+
+fn zip_jobs() -> &'static Mutex<HashMap<String, (Arc<ZipJob>, Instant)>> {
+    ZIP_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_valid_zip_job_id(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn register_zip_job(id: &str) -> Arc<ZipJob> {
+    let job = Arc::new(ZipJob::new());
+    let mut map = zip_jobs().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, created)| created.elapsed() < Duration::from_secs(900));
+    map.insert(id.to_string(), (job.clone(), Instant::now()));
+    job
+}
+
+fn zip_progress_json(id: &str) -> Option<String> {
+    let job = {
+        let map = zip_jobs().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(id).map(|(job, _)| job.clone())?
+    };
+    let total_bytes = job.total_bytes.load(atomic::Ordering::Relaxed);
+    let done_bytes = job.done_bytes.load(atomic::Ordering::Relaxed);
+    let total_files = job.total_files.load(atomic::Ordering::Relaxed);
+    let done_files = job.done_files.load(atomic::Ordering::Relaxed);
+    let finished = job.finished.load(atomic::Ordering::Relaxed);
+    let failed = job.failed.load(atomic::Ordering::Relaxed);
+    let current = job
+        .current
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let percent = if total_bytes > 0 {
+        ((done_bytes.saturating_mul(100)) / total_bytes).min(100)
+    } else if total_files > 0 {
+        ((done_files.saturating_mul(100)) / total_files).min(100) as u64
+    } else if finished {
+        100
+    } else {
+        0
+    };
+    Some(
+        serde_json::json!({
+            "percent": percent,
+            "done_bytes": done_bytes,
+            "total_bytes": total_bytes,
+            "files_done": done_files,
+            "files_total": total_files,
+            "current": current,
+            "finished": finished,
+            "failed": failed,
+        })
+        .to_string(),
+    )
+}
 
 enum FsPathResolution {
     Found(PathBuf),
@@ -485,6 +570,7 @@ impl Server {
                                 head_only,
                                 user.clone(),
                                 access_paths,
+                                query_params.get("zid").map(|v| v.as_str()),
                                 &mut res,
                             )
                             .await?;
@@ -526,8 +612,15 @@ impl Server {
                             DufsErrorCode::ArchiveDisabled.respond(&mut res);
                             return Ok(res);
                         }
-                        self.handle_zip_dir(path, head_only, user.clone(), access_paths, &mut res)
-                            .await?;
+                        self.handle_zip_dir(
+                            path,
+                            head_only,
+                            user.clone(),
+                            access_paths,
+                            query_params.get("zid").map(|v| v.as_str()),
+                            &mut res,
+                        )
+                        .await?;
                     } else if allow_search && query_params.contains_key("q") {
                         self.handle_search_dir(
                             path,
@@ -562,7 +655,7 @@ impl Server {
                             &mut res,
                         )
                         .await?;
-                    } else if has_query_flag(&query_params, "edit") {
+                    } else if !self.args.local_auth && has_query_flag(&query_params, "edit") {
                         self.handle_edit_file(
                             path,
                             DataKind::Edit,
@@ -572,7 +665,7 @@ impl Server {
                             &mut res,
                         )
                         .await?;
-                    } else if has_query_flag(&query_params, "view") {
+                    } else if !self.args.local_auth && has_query_flag(&query_params, "view") {
                         self.handle_edit_file(
                             path,
                             DataKind::View,
@@ -973,6 +1066,7 @@ impl Server {
         head_only: bool,
         user: Option<String>,
         access_paths: GuardedAccess,
+        zid: Option<&str>,
         res: &mut Response,
     ) -> Result<()> {
         let (mut writer, reader) = tokio::io::duplex(BUF_SIZE);
@@ -983,6 +1077,7 @@ impl Server {
         if head_only {
             return Ok(());
         }
+        let job = zid.filter(|id| is_valid_zip_job_id(id)).map(register_zip_job);
         let path = path.to_owned();
         let hidden = self.args.hidden.clone();
         let running = self.running.clone();
@@ -991,7 +1086,7 @@ impl Server {
         let serve_path = self.args.serve_path.clone();
         let auth = self.args.auth.clone();
         tokio::spawn(async move {
-            if let Err(e) = zip_dir(
+            let result = zip_dir(
                 &mut writer,
                 &path,
                 access_paths,
@@ -1002,10 +1097,17 @@ impl Server {
                 auth,
                 user,
                 running,
+                job.clone(),
             )
-            .await
-            {
+            .await;
+            if let Err(e) = result {
                 error!("Failed to zip {}, {e}", path.display());
+                if let Some(job) = &job {
+                    job.failed.store(true, atomic::Ordering::Relaxed);
+                    job.finished.store(true, atomic::Ordering::Relaxed);
+                }
+            } else if let Some(job) = &job {
+                job.finished.store(true, atomic::Ordering::Relaxed);
             }
         });
         let reader_stream = ReaderStream::with_capacity(reader, BUF_SIZE);
@@ -1281,6 +1383,21 @@ impl Server {
                 "x-content-type-options",
                 HeaderValue::from_static("nosniff"),
             );
+            Ok(true)
+        } else if let Some(zid) = req_path.strip_prefix("__dufs__/zip-progress/") {
+            res.headers_mut()
+                .typed_insert(ContentType::from(mime_guess::mime::APPLICATION_JSON));
+            res.headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-store"));
+            if let Some(body) = zip_progress_json(zid) {
+                res.headers_mut()
+                    .typed_insert(ContentLength(body.len() as u64));
+                if !head_only {
+                    *res.body_mut() = body_full(body);
+                }
+            } else {
+                status_not_found(res);
+            }
             Ok(true)
         } else if req_path == HEALTH_CHECK_PATH {
             res.headers_mut()
@@ -2818,8 +2935,37 @@ async fn zip_dir<W: AsyncWrite + Unpin>(
     auth: AccessControl,
     user: Option<String>,
     running: Arc<AtomicBool>,
+    progress: Option<Arc<ZipJob>>,
 ) -> Result<()> {
     let hidden = Arc::new(hidden.to_vec());
+    if let Some(job) = &progress {
+        let scan = stream_dir_entries(
+            access_paths.clone(),
+            running.clone(),
+            dir.to_path_buf(),
+            hidden.clone(),
+            follow_symlinks,
+            serve_path.clone(),
+            auth.clone(),
+            user.clone(),
+            move |x| {
+                x.path().symlink_metadata().is_ok() && {
+                    let file_type = x.file_type();
+                    file_type.is_file() || file_type.is_dir()
+                }
+            },
+        );
+        pin_mut!(scan);
+        while let Some(scan_path) = futures_util::StreamExt::next(&mut scan).await {
+            if let Ok(meta) = tokio::fs::metadata(&scan_path).await {
+                if meta.is_file() {
+                    job.total_files.fetch_add(1, atomic::Ordering::Relaxed);
+                    job.total_bytes
+                        .fetch_add(meta.len(), atomic::Ordering::Relaxed);
+                }
+            }
+        }
+    }
     let entries = stream_dir_entries(
         access_paths,
         running,
@@ -2863,9 +3009,28 @@ async fn zip_dir<W: AsyncWrite + Unpin>(
         if filename.is_empty() {
             continue;
         }
+        if let Some(job) = &progress {
+            *job.current.lock().unwrap_or_else(|e| e.into_inner()) = filename.clone();
+        }
         if is_dir {
             let options = EntryOptions::from_path_following(&zip_path).await?;
             zip.add_directory(&filename, &options).await?;
+        } else if let Some(job) = &progress {
+            let options = EntryOptions::from_path_following(&zip_path).await?;
+            let mut file = fs::File::open(&zip_path).await?;
+            let mut entry = zip.start_file(&filename, &options).await?;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                entry.write_all(&buf[..n]).await?;
+                job.done_bytes
+                    .fetch_add(n as u64, atomic::Ordering::Relaxed);
+            }
+            entry.finish().await?;
+            job.done_files.fetch_add(1, atomic::Ordering::Relaxed);
         } else {
             zip.add_file(&filename, &zip_path).await?;
         }

@@ -466,10 +466,87 @@ async function setupIndexPage() {
 
   renderPathsTableHead();
   renderPathsTableBody();
+  setupZipDownloadProgress();
 
   if (DATA.user) {
     setupDownloadWithToken();
   }
+}
+
+function randomZipId() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function setupZipDownloadProgress() {
+  if (window.__dufsZipProgressSetup) return;
+  window.__dufsZipProgressSetup = true;
+  document.addEventListener("click", (event) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target.closest("a") : null;
+    if (!target) return;
+    const href = target.getAttribute("href");
+    if (!href) return;
+    const url = new URL(href, window.location.href);
+    if (!url.searchParams.has("zip")) return;
+    event.preventDefault();
+    startZipDownload(url, target.getAttribute("download"));
+  });
+}
+
+function startZipDownload(urlObj, downloadName) {
+  const zid = randomZipId();
+  urlObj.searchParams.set("zid", zid);
+  const link = document.createElement("a");
+  link.href = urlObj.href;
+  if (downloadName) {
+    link.download = downloadName;
+  }
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  const name = decodeURIComponent(
+    urlObj.pathname.split("/").filter((part) => part.length > 0).pop() || "folder"
+  );
+  const $zipStatus = document.getElementById("zip-status");
+  if (!$zipStatus) return;
+  $zipStatus.textContent = `Zipping ${name}...`;
+  $zipStatus.classList.remove("hidden");
+  const poll = async () => {
+    try {
+      const res = await fetch(`${DATA.uri_prefix}__dufs__/zip-progress/${zid}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const p = await res.json();
+        if (p.failed) {
+          $zipStatus.textContent = `Failed to zip ${name}`;
+          setTimeout(() => $zipStatus.classList.add("hidden"), 4000);
+          return;
+        }
+        if (p.finished) {
+          $zipStatus.textContent = `Zipping complete — download started (${name}.zip)`;
+          setTimeout(() => $zipStatus.classList.add("hidden"), 2500);
+          return;
+        }
+        $zipStatus.textContent = `Zipping ${name}: ${p.percent}% (${p.files_done}/${p.files_total} files)`;
+      }
+    } catch (_error) {
+      // keep polling
+    }
+    setTimeout(poll, 300);
+  };
+  setTimeout(poll, 200);
 }
 
 /**
@@ -520,7 +597,32 @@ function renderPathsTableHead() {
 /**
  * Render path table tbody
  */
+function parentHref(href, uri_prefix) {
+  if (!href || href === "/") return null;
+  const parts = href.split("/").filter((part) => part.length > 0);
+  if (parts.length === 0) return null;
+  parts.pop();
+  let url = uri_prefix;
+  if (!url.endsWith("/")) url += "/";
+  url += parts.map(encodeURIComponent).join("/");
+  if (parts.length > 0) url += "/";
+  return url;
+}
+
 function renderPathsTableBody() {
+  $pathsTableBody.innerHTML = "";
+  const parentUrl = DATA.kind === "Index" ? parentHref(DATA.href, DATA.uri_prefix) : null;
+  if (parentUrl) {
+    $pathsTable.classList.remove("hidden");
+    $pathsTableBody.insertAdjacentHTML("beforeend", `
+<tr class="parent-row">
+  <td class="path cell-icon">${ICONS.dir}</td>
+  <td class="path cell-name"><a href="${parentUrl}" title="Parent folder">..</a></td>
+  <td class="cell-mtime"></td>
+  <td class="cell-size"></td>
+  <td class="cell-actions"></td>
+</tr>`);
+  }
   if (DATA.paths && DATA.paths.length > 0) {
     const len = DATA.paths.length;
     if (len > 0) {
@@ -576,7 +678,6 @@ function addPath(file, index, showMove, showDelete) {
   let actionDelete = "";
   let actionDownload = "";
   let actionMove = "";
-  let actionEditOrView = "";
   let isDir = file.path_type.endsWith("Dir");
   if (isDir) {
     url += "/";
@@ -593,7 +694,6 @@ function addPath(file, index, showMove, showDelete) {
     </div>`;
   }
   const canMove = file.allow_upload && file.allow_delete;
-  const canEdit = !isDir && canMove;
   if (showMove) {
     if (canMove) {
       actionMove = `<div onclick="movePath(${index})" class="action-btn" id="moveBtn${index}" title="Move & Rename">${ICONS.move}</div>`;
@@ -609,19 +709,11 @@ function addPath(file, index, showMove, showDelete) {
       actionDelete = disabledAction(ICONS.delete, `Cannot delete: ${deniedReason(file, "delete")}`);
     }
   }
-  if (!isDir) {
-    if (canEdit) {
-      actionEditOrView = `<a class="action-btn" title="Edit file" target="_blank" href="${url}?edit">${ICONS.edit}</a>`;
-    } else {
-      actionEditOrView = `<a class="action-btn" title="View file" target="_blank" href="${url}?view">${ICONS.view}</a>`;
-    }
-  }
   let actionCell = `
   <td class="cell-actions">
     ${actionDownload}
     ${actionMove}
     ${actionDelete}
-    ${actionEditOrView}
   </td>`;
 
   let sizeDisplay = isDir ? formatDirSize(file.size) : formatFileSize(file.size).join(" ");
@@ -632,7 +724,7 @@ function addPath(file, index, showMove, showDelete) {
     ${getPathSvg(file.path_type)}
   </td>
   <td class="path cell-name">
-    <a href="${url}" ${isDir ? "" : `target="_blank"`}>${encodedName}</a>
+    <a href="${url}" ${isDir ? "" : `download="${encodedName}"`}>${encodedName}</a>
   </td>
   <td class="cell-mtime">${formatMtime(file.mtime)}</td>
   <td class="cell-size">${sizeDisplay}</td>

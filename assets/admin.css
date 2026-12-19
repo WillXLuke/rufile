@@ -246,6 +246,18 @@ main {
   background: var(--accent-hover);
 }
 
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.toolbar-sep {
+  width: 1px;
+  align-self: stretch;
+  background: var(--border);
+  margin: 0 0.15em;
+}
+
 .btn.danger {
   color: var(--danger);
 }
@@ -347,6 +359,31 @@ main {
 
 .col-name {
   width: auto;
+}
+
+.col-select {
+  width: 1%;
+  text-align: center;
+  padding-right: 0;
+}
+
+.files th.col-select,
+.files td.col-select {
+  width: 1%;
+  padding-right: 0;
+  text-align: center;
+}
+
+.row-select,
+#select-all {
+  cursor: pointer;
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+}
+
+.parent-row .name-cell a {
+  font-weight: 600;
 }
 
 .col-mtime,

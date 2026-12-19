@@ -513,6 +513,7 @@ impl Args {
             // underlying handlers still need the capability flags enabled.
             args.allow_upload = true;
             args.allow_delete = true;
+            args.allow_archive = true;
         }
         if !args.allow_search {
             args.allow_search = allow_all || matches.get_flag("allow-search");
