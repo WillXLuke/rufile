@@ -69,13 +69,13 @@ dufs /downloads --bind 0.0.0.0 --port 5000 --local-auth
 Prebuilt packages are published on the fork's
 [Releases page](https://github.com/WillXLuke/rufile/releases):
 
-- `dufs_0.1.0_amd64.deb` (x86_64)
-- `dufs_0.1.0_arm64.deb` (aarch64)
+- `dufs_0.1.1_amd64.deb` (x86_64)
+- `dufs_0.1.1_arm64.deb` (aarch64)
 
 Install and start:
 
 ```sh
-sudo dpkg -i dufs_0.1.0_<arch>.deb
+sudo dpkg -i dufs_0.1.1_<arch>.deb
 sudo systemctl enable --now dufs
 ```
 
@@ -570,6 +570,17 @@ Your assets folder must contains a `index.html` file.
 Third-party Web UI projects can be found via the [`dufs-webui`](https://github.com/search?q=topic%3Adufs-webui&type=repositories) topic on GitHub, such as [dufs-material-assets](https://github.com/TransparentLC/dufs-material-assets).
 
 </details>
+
+### Integrity test
+
+The integration test `tests/integrity.rs` uploads a batch of files (including
+nested, unicode-named, binary and empty files), downloads each one, downloads
+the folder as a server-zipped archive with progress tracking, unzips it on the
+client side and verifies every SHA-256 hash:
+
+```sh
+cargo test --test integrity
+```
 
 ## License
 

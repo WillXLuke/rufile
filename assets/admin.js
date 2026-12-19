@@ -15,6 +15,7 @@
   const $btnCopy = document.getElementById("btn-copy");
   const $btnCut = document.getElementById("btn-cut");
   const $btnPaste = document.getElementById("btn-paste");
+  const $btnDeleteSelected = document.getElementById("btn-delete-selected");
 
   let state = { path: "", entries: [] };
   let selected = new Set();
@@ -369,6 +370,7 @@
     $btnCopy.disabled = selected.size === 0;
     $btnCut.disabled = selected.size === 0;
     $btnPaste.disabled = !clipboard || clipboard.items.length === 0;
+    $btnDeleteSelected.disabled = selected.size === 0;
   }
 
   function selectedEntries() {
@@ -428,6 +430,43 @@
       const blob = await res.blob();
       await apiRequest(adminUrl(destPath), { method: "PUT", body: blob });
     }
+  }
+
+  async function deleteSelected() {
+    const items = selectedEntries();
+    if (items.length === 0) {
+      return;
+    }
+    const preview = items
+      .slice(0, 10)
+      .map((item) => `- ${item.path}`)
+      .join("\n");
+    const more =
+      items.length > 10 ? `\n... and ${items.length - 10} more` : "";
+    const confirmed = confirm(
+      `Delete ${items.length} item(s)?\n\n${preview}${more}\n\nThis cannot be undone.`
+    );
+    if (!confirmed) {
+      return;
+    }
+    setStatus(`Deleting ${items.length} item(s)...`);
+    let ok = 0;
+    let failed = 0;
+    for (const item of items) {
+      try {
+        await apiRequest(adminUrl(item.path), { method: "DELETE" });
+        ok++;
+      } catch (error) {
+        failed++;
+        alert(`Failed to delete \`${item.name}\`: ${error.message}`);
+      }
+    }
+    selected.clear();
+    await load(state.path);
+    setStatus(
+      `Deleted ${ok} item(s)` + (failed ? `, ${failed} failed` : ""),
+      failed ? "error" : "ok"
+    );
   }
 
   async function pasteClipboard() {
@@ -803,6 +842,7 @@
   $btnCopy.addEventListener("click", () => copySelection("copy"));
   $btnCut.addEventListener("click", () => copySelection("cut"));
   $btnPaste.addEventListener("click", pasteClipboard);
+  $btnDeleteSelected.addEventListener("click", deleteSelected);
   $selectAll.addEventListener("change", () => {
     const rowCheckboxes = Array.from(document.querySelectorAll(".row-select"));
     selected.clear();

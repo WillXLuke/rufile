@@ -1,6 +1,6 @@
 [package]
 name = "dufs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 authors = ["William Luke <126307463+WillXLuke@users.noreply.github.com>"]
 description = "Rufile is a fork of dufs, a distinctive utility file server"
