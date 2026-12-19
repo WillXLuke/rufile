@@ -1,6 +1,9 @@
-# Dufs
+# Rufile
 
-Dufs is a distinctive utility file server that supports static serving, uploading, searching, accessing control, webdav...
+Rufile is a fork of [dufs](https://github.com/sigoden/dufs), a distinctive utility file server that supports static serving, uploading, searching, accessing control, webdav...
+
+> Rufile is based on dufs and adds a local-account authenticated admin panel,
+> read-only public sharing and additional file-management UI features.
 
 ## Features
 
@@ -16,7 +19,7 @@ Dufs is a distinctive utility file server that supports static serving, uploadin
 
 ## Fork modifications
 
-This fork is based on dufs 0.47.2 and adds a local-account authenticated admin
+This fork is based on dufs and adds a local-account authenticated admin
 panel while keeping the public side read-only and passwordless.
 
 | Public page (read-only) | Login page | Admin panel |
@@ -35,10 +38,16 @@ panel while keeping the public side read-only and passwordless.
   session and sets an `HttpOnly; SameSite=Lax` cookie (`dufs_admin_session`,
   24h sliding expiry). Logout (`POST /admin/logout`) invalidates the session
   and clears the cookie, so logout actually works.
-- **Admin panel**: `/admin` supports uploading (button and drag & drop),
-  editing text files, creating files/folders, renaming/moving, and deleting.
+- **Admin panel**: `/admin` supports multi-file and folder drag & drop
+  uploads with percentage progress, creating folders, renaming/moving,
+  deleting, checkbox selection with copy/cut/paste (recursive folder copy),
+  copy-link buttons, parent-folder navigation and folder ZIP downloads with
+  live zipping progress. File viewing and editing are intentionally omitted.
   Operations under `/admin/<path>` are authenticated and mapped to the served
-  root.
+  root. All file actions are also available from the public page except
+  modifications.
+- **Synced with upstream**: tracks the latest `sigoden/dufs` commits while
+  keeping the Rufile-specific UI and local-auth features.
 - **Unified UI**: the public page and admin/login pages share the same dark
   top bar, palette and table styling; admin action buttons stay on one line
   and folders show their item count in the size column.
@@ -58,15 +67,15 @@ dufs /downloads --bind 0.0.0.0 --port 5000 --local-auth
 ### Debian packages
 
 Prebuilt packages are published on the fork's
-[Releases page](https://github.com/WillXLuke/dufs/releases):
+[Releases page](https://github.com/WillXLuke/rufile/releases):
 
-- `dufs_0.47.2-1_amd64.deb` (x86_64)
-- `dufs_0.47.2-1_arm64.deb` (aarch64)
+- `dufs_0.1.0_amd64.deb` (x86_64)
+- `dufs_0.1.0_arm64.deb` (aarch64)
 
 Install and start:
 
 ```sh
-sudo dpkg -i dufs_0.47.2-1_<arch>.deb
+sudo dpkg -i dufs_0.1.0_<arch>.deb
 sudo systemctl enable --now dufs
 ```
 

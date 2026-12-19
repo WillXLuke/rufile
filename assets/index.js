@@ -68,6 +68,7 @@ const ICONS = {
   edit: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>`,
   delete: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M6.854 7.146a.5.5 0 1 0-.708.708L7.293 9l-1.147 1.146a.5.5 0 0 0 .708.708L8 9.707l1.146 1.147a.5.5 0 0 0 .708-.708L8.707 9l1.147-1.146a.5.5 0 0 0-.708-.708L8 8.293 6.854 7.146z"/><path d="M14 14V4.5L9.5 0H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2zM9.5 3A1.5 1.5 0 0 0 11 4.5h2V14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1h5.5v2z"/></svg>`,
   view: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 0a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V2a2 2 0 0 0-2-2zm0 1h8a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1"/></svg>`,
+  link: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M6.354 5.5H4a3 3 0 0 0 0 6h3a3 3 0 0 0 2.83-4H9c-.086 0-.17.01-.25.031A2 2 0 0 1 7 10.5H4a2 2 0 1 1 0-4h1.535c.218-.376.495-.714.82-1z"/><path d="M9 5.5a3 3 0 0 0-2.83 4h1.098A2 2 0 0 1 9 6.5h3a2 2 0 1 1 0 4h-1.535a4.02 4.02 0 0 1-.82 1H12a3 3 0 1 0 0-6H9z"/></svg>`,
 }
 
 /**
@@ -166,17 +167,17 @@ async function ready() {
   addBreadcrumb(DATA.href, DATA.uri_prefix);
 
   if (DATA.kind === "Index") {
-    document.title = `Index of ${DATA.href} - Dufs`;
+    document.title = `Index of ${DATA.href} - Rufile`;
     document.querySelector(".index-page").classList.remove("hidden");
 
     await setupIndexPage();
   } else if (DATA.kind === "Edit") {
-    document.title = `Edit ${DATA.href} - Dufs`;
+    document.title = `Edit ${DATA.href} - Rufile`;
     document.querySelector(".editor-page").classList.remove("hidden");
 
     await setupEditorPage();
   } else if (DATA.kind === "View") {
-    document.title = `View ${DATA.href} - Dufs`;
+    document.title = `View ${DATA.href} - Rufile`;
     document.querySelector(".editor-page").classList.remove("hidden");
 
     await setupEditorPage();
@@ -448,7 +449,7 @@ function addBreadcrumb(href, uri_prefix) {
 }
 
 async function setupIndexPage() {
-  if (DATA.allow_archive) {
+  if (DATA.allow_archive && DATA.href !== "/") {
     const $download = document.querySelector(".download");
     $download.href = baseUrl() + "?zip";
     $download.title = "Download folder as a .zip file";
@@ -475,6 +476,7 @@ async function setupIndexPage() {
   renderPathsTableHead();
   renderPathsTableBody();
   setupZipDownloadProgress();
+  setupCopyLinkButtons();
 
   if (DATA.user) {
     setupDownloadWithToken();
@@ -485,6 +487,60 @@ function randomZipId() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function showToast(message, duration) {
+  const $toast = document.getElementById("zip-status");
+  if (!$toast) return;
+  $toast.textContent = message;
+  $toast.classList.remove("hidden");
+  clearTimeout(window.__rufileToastTimer);
+  window.__rufileToastTimer = setTimeout(() => {
+    $toast.classList.add("hidden");
+  }, duration || 2500);
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_error) {
+    // fall back below
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_error) {
+    ok = false;
+  }
+  textarea.remove();
+  return ok;
+}
+
+function setupCopyLinkButtons() {
+  if (window.__rufileCopyLinkSetup) return;
+  window.__rufileCopyLinkSetup = true;
+  document.addEventListener("click", async (event) => {
+    const button =
+      event.target instanceof Element ? event.target.closest(".copy-link") : null;
+    if (!button) return;
+    event.preventDefault();
+    const url = button.getAttribute("data-url") || "";
+    const ok = await copyTextToClipboard(url);
+    showToast(ok ? "Link copied" : `Link: ${url}`, 2500);
+    if (!ok) {
+      prompt("Copy link:", url);
+    }
+  });
 }
 
 function setupZipDownloadProgress() {
@@ -746,9 +802,11 @@ function addPath(file, index, showMove, showDelete) {
       actionDelete = disabledAction(ICONS.delete, `Cannot delete: ${deniedReason(file, "delete")}`);
     }
   }
+  const actionCopyLink = `<div class="action-btn copy-link" data-url="${encodedStr(url)}" title="Copy link">${ICONS.link}</div>`;
   let actionCell = `
   <td class="cell-actions">
     ${actionDownload}
+    ${actionCopyLink}
     ${actionMove}
     ${actionDelete}
   </td>`;

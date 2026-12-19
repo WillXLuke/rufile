@@ -11,16 +11,12 @@
   const $dropzone = document.getElementById("dropzone");
   const $dropOverlay = document.getElementById("drop-overlay");
   const $uploadInput = document.getElementById("upload-input");
-  const $overlay = document.getElementById("editor-overlay");
-  const $editorTitle = document.getElementById("editor-title");
-  const $editorText = document.getElementById("editor-text");
   const $selectAll = document.getElementById("select-all");
   const $btnCopy = document.getElementById("btn-copy");
   const $btnCut = document.getElementById("btn-cut");
   const $btnPaste = document.getElementById("btn-paste");
 
   let state = { path: "", entries: [] };
-  let editPath = null;
   let selected = new Set();
   let clipboard = null;
 
@@ -286,11 +282,10 @@
         download.download = entry.name;
         download.textContent = "Download";
         actions.appendChild(download);
-
-        actions.appendChild(
-          makeButton("Edit", "btn small", () => openEditor(fullPath))
-        );
       }
+      actions.appendChild(
+        makeButton("Copy link", "btn small", () => copyLink(fullPath, dir))
+      );
       actions.appendChild(
         makeButton("Rename", "btn small", () => renameEntry(entry, fullPath))
       );
@@ -759,55 +754,41 @@
     }
   }
 
-  async function openEditor(path) {
-    setStatus("Opening file...");
+  async function copyToClipboard(text) {
     try {
-      const res = await fetch(fetchUrl(publicUrl(path, false)), { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
       }
-      const buffer = await res.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      if (bytes.includes(0)) {
-        setStatus("");
-        alert("This looks like a binary file and cannot be edited as text.");
-        return;
-      }
-      const text = new TextDecoder("utf-8").decode(bytes);
-      editPath = path;
-      $editorTitle.textContent = `Edit: /${path}`;
-      $editorText.value = text;
-      $overlay.classList.remove("hidden");
-      setStatus("");
-    } catch (error) {
-      setStatus("");
-      alert(`Failed to open file: ${error.message}`);
+    } catch (_error) {
+      // fall back below
     }
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_error) {
+      ok = false;
+    }
+    textarea.remove();
+    return ok;
   }
 
-  async function saveEditor() {
-    if (!editPath) {
-      return;
+  async function copyLink(fullPath, isDir) {
+    const link = window.location.origin + publicUrl(fullPath, isDir);
+    const ok = await copyToClipboard(link);
+    if (ok) {
+      setStatus(`Link copied: ${link}`, "ok");
+    } else {
+      setStatus(`Link: ${link}`);
+      prompt("Copy link:", link);
     }
-    try {
-      await apiRequest(adminUrl(editPath), {
-        method: "PUT",
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-        body: $editorText.value,
-      });
-      $overlay.classList.add("hidden");
-      editPath = null;
-      await load(state.path);
-      setStatus("Saved changes", "ok");
-    } catch (error) {
-      alert(`Failed to save: ${error.message}`);
-    }
-  }
-
-  function closeEditor() {
-    $overlay.classList.add("hidden");
-    editPath = null;
-    $editorText.value = "";
   }
 
   document.getElementById("btn-upload").addEventListener("click", () => {
@@ -834,13 +815,6 @@
       }
     }
     updateSelectionUi();
-  });
-  document.getElementById("editor-save").addEventListener("click", saveEditor);
-  document.getElementById("editor-cancel").addEventListener("click", closeEditor);
-  $editorText.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      closeEditor();
-    }
   });
 
   function hasFileDrag(event) {

@@ -1,11 +1,11 @@
 [package]
 name = "dufs"
-version = "0.47.2"
+version = "0.1.0"
 edition = "2021"
-authors = ["sigoden <sigoden@gmail.com>"]
-description = "Dufs is a distinctive utility file server"
+authors = ["William Luke <126307463+WillXLuke@users.noreply.github.com>"]
+description = "Rufile is a fork of dufs, a distinctive utility file server"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/sigoden/dufs"
+repository = "https://github.com/WillXLuke/rufile"
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["static", "file", "server", "webdav", "cli"]
 
