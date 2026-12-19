@@ -3051,6 +3051,7 @@ async fn zip_dir<W: AsyncWrite + Unpin>(
             serve_path.clone(),
             auth.clone(),
             user.clone(),
+            None,
             move |x| {
                 x.path().symlink_metadata().is_ok() && {
                     let file_type = x.file_type();
@@ -3059,7 +3060,10 @@ async fn zip_dir<W: AsyncWrite + Unpin>(
             },
         );
         pin_mut!(scan);
-        while let Some(scan_path) = futures_util::StreamExt::next(&mut scan).await {
+        while let Some(item) = futures_util::StreamExt::next(&mut scan).await {
+            let DirEntryStreamItem::Entry(scan_path) = item else {
+                break;
+            };
             if let Ok(meta) = tokio::fs::metadata(&scan_path).await {
                 if meta.is_file() {
                     job.total_files.fetch_add(1, atomic::Ordering::Relaxed);
