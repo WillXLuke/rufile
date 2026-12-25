@@ -1407,6 +1407,7 @@ impl Server {
             &format!("{}{}", self.args.uri_prefix, self.assets_prefix),
         )
         .replace("__PATH_PREFIX__", &self.args.uri_prefix)
+        .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
     }
 
     async fn handle_internal(

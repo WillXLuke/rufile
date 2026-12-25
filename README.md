@@ -39,8 +39,8 @@ file-management UI features.
 Prebuilt packages are published on the
 [Releases page](https://github.com/WillXLuke/rufile/releases).
 
-- `rufile_0.1.3_amd64.deb` (x86_64)
-- `rufile_0.1.3_arm64.deb` (aarch64)
+- `rufile_0.1.4_amd64.deb` (x86_64)
+- `rufile_0.1.4_arm64.deb` (aarch64)
 
 The package installs `/usr/bin/rufile`, the systemd unit `rufile.service`,
 `/etc/default/rufile` and documentation. The postinst creates the `rufile`
@@ -48,7 +48,7 @@ system user/group and adds `rufile` to the `shadow` group so it can read
 `/etc/shadow` for local-account login.
 
 ```sh
-sudo dpkg -i rufile_0.1.3_<arch>.deb
+sudo dpkg -i rufile_0.1.4_<arch>.deb
 sudo systemctl enable --now rufile
 ```
 

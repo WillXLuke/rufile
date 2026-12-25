@@ -24,6 +24,9 @@ html {
 
 body {
   margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
 }
 
@@ -122,6 +125,13 @@ body {
   display: inline-flex;
 }
 
+.version-footer {
+  padding: 0.85em 1.2em 1.2em;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
 .login-main {
   max-width: 420px;
   margin: 4em auto 2em;
@@ -199,9 +209,11 @@ body {
 }
 
 main {
+  width: 100%;
   max-width: 1200px;
   margin: 0 auto;
   padding: 1em 1.2em 2em;
+  flex: 1;
 }
 
 .toolbar {

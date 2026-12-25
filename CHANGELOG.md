@@ -2,6 +2,12 @@
 
 All notable changes to Rufile are documented in this file.
 
+## 0.1.4
+
+- Sync with upstream dufs v0.49.0
+- Add version mark to the bottom of the public, login and admin pages
+- Debian packages for amd64 and arm64 refreshed for 0.1.4
+
 ## 0.1.3
 
 - Complete rename of the project, binary, service, configuration, environment

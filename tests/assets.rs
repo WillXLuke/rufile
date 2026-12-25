@@ -20,6 +20,7 @@ fn assets(server: TestServer) -> Result<(), Error> {
     assert!(text.contains(&format!(r#"href="{index_css}""#)));
     assert!(text.contains(&format!(r#"href="{favicon_ico}""#)));
     assert!(text.contains(&format!(r#"src="{index_js}""#)));
+    assert!(text.contains(&format!("Rufile v{ver}")));
     Ok(())
 }
 
