@@ -182,6 +182,15 @@ fn proppatch_file(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
 }
 
 #[rstest]
+fn proppatch_dir(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let resp = fetch!(b"PROPPATCH", format!("{}dir1", server.url())).send()?;
+    assert_eq!(resp.status(), 207);
+    let body = resp.text()?;
+    assert!(body.contains("<D:href>/dir1</D:href>"));
+    Ok(())
+}
+
+#[rstest]
 fn proppatch_404(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     let resp = fetch!(b"PROPPATCH", format!("{}404", server.url())).send()?;
     assert_eq!(resp.status(), 404);
@@ -276,6 +285,107 @@ fn copy_overwrite_false(#[with(&["-A"])] server: TestServer) -> Result<(), Error
 }
 
 #[rstest]
+fn copy_overwrite_false_lowercase(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let dest_url = format!("{}test.html", server.url());
+    let resp = fetch!(b"COPY", format!("{}test.txt", server.url()))
+        .header("Destination", &dest_url)
+        .header("Overwrite", "f")
+        .send()?;
+    assert_eq!(resp.status(), 412);
+    let resp = reqwest::blocking::get(dest_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.html");
+    Ok(())
+}
+
+#[rstest]
+fn copy_overwrite_true_lowercase(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let dest_url = format!("{}test.html", server.url());
+    let resp = fetch!(b"COPY", format!("{}test.txt", server.url()))
+        .header("Destination", &dest_url)
+        .header("Overwrite", "t")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let resp = reqwest::blocking::get(dest_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn copy_overwrite_invalid(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let dest_url = format!("{}test.html", server.url());
+    let resp = fetch!(b"COPY", format!("{}test.txt", server.url()))
+        .header("Destination", &dest_url)
+        .header("Overwrite", "false")
+        .send()?;
+    assert_eq!(resp.status(), 400);
+    let resp = reqwest::blocking::get(dest_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.html");
+    Ok(())
+}
+
+#[rstest]
+fn copy_onto_itself(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let url = format!("{}test.txt", server.url());
+    let resp = fetch!(b"COPY", &url)
+        .header("Destination", &url)
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    let resp = reqwest::blocking::get(url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn copy_onto_itself_overwrite_false(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let url = format!("{}test.txt", server.url());
+    let resp = fetch!(b"COPY", &url)
+        .header("Destination", &url)
+        .header("Overwrite", "F")
+        .send()?;
+    assert_eq!(resp.status(), 412);
+    let resp = reqwest::blocking::get(url)?;
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn copy_onto_itself_invalid_overwrite(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let url = format!("{}test.txt", server.url());
+    let resp = fetch!(b"COPY", &url)
+        .header("Destination", &url)
+        .header("Overwrite", "false")
+        .send()?;
+    assert_eq!(resp.status(), 400);
+    let resp = reqwest::blocking::get(url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn copy_onto_hardlink_alias(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let src = server.path().join("test.txt");
+    let alias = server.path().join("alias.txt");
+    std::fs::hard_link(&src, &alias)?;
+    let url = format!("{}test.txt", server.url());
+    let alias_url = format!("{}alias.txt", server.url());
+    let resp = fetch!(b"COPY", &url)
+        .header("Destination", &alias_url)
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    let resp = reqwest::blocking::get(alias_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
 fn copy_file_404(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     let new_url = format!("{}test2.html", server.url());
     let resp = fetch!(b"COPY", format!("{}404", server.url()))
@@ -336,6 +446,184 @@ fn move_overwrite_false(#[with(&["-A"])] server: TestServer) -> Result<(), Error
     let resp = reqwest::blocking::get(format!("{}test.txt", server.url()))?;
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn move_overwrite_false_lowercase(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let dest_url = format!("{}index.html", server.url());
+    let resp = fetch!(b"MOVE", format!("{}test.txt", server.url()))
+        .header("Destination", &dest_url)
+        .header("Overwrite", "f")
+        .send()?;
+    assert_eq!(resp.status(), 412);
+    let resp = reqwest::blocking::get(&dest_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is index.html");
+    let resp = reqwest::blocking::get(format!("{}test.txt", server.url()))?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn move_overwrite_invalid(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let dest_url = format!("{}index.html", server.url());
+    let resp = fetch!(b"MOVE", format!("{}test.txt", server.url()))
+        .header("Destination", &dest_url)
+        .header("Overwrite", "false")
+        .send()?;
+    assert_eq!(resp.status(), 400);
+    let resp = reqwest::blocking::get(&dest_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is index.html");
+    Ok(())
+}
+
+#[rstest]
+fn move_onto_itself(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let url = format!("{}test.txt", server.url());
+    let resp = fetch!(b"MOVE", &url)
+        .header("Destination", &url)
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    let resp = reqwest::blocking::get(url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn move_onto_itself_overwrite_false(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let url = format!("{}test.txt", server.url());
+    let resp = fetch!(b"MOVE", &url)
+        .header("Destination", &url)
+        .header("Overwrite", "F")
+        .send()?;
+    assert_eq!(resp.status(), 412);
+    let resp = reqwest::blocking::get(url)?;
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn move_onto_itself_invalid_overwrite(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let url = format!("{}test.txt", server.url());
+    let resp = fetch!(b"MOVE", &url)
+        .header("Destination", &url)
+        .header("Overwrite", "false")
+        .send()?;
+    assert_eq!(resp.status(), 400);
+    let resp = reqwest::blocking::get(url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn move_onto_hardlink_alias(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let src = server.path().join("test.txt");
+    let alias = server.path().join("alias.txt");
+    std::fs::hard_link(&src, &alias)?;
+    let url = format!("{}test.txt", server.url());
+    let alias_url = format!("{}alias.txt", server.url());
+    let resp = fetch!(b"MOVE", &url)
+        .header("Destination", &alias_url)
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    let resp = reqwest::blocking::get(&url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    let resp = reqwest::blocking::get(&alias_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    Ok(())
+}
+
+#[rstest]
+fn move_case_only_rename(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let origin_url = format!("{}test.txt", server.url());
+    let new_url = format!("{}TEST.TXT", server.url());
+    let resp = fetch!(b"MOVE", &origin_url)
+        .header("Destination", &new_url)
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let resp = reqwest::blocking::get(&new_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    let names: Vec<String> = std::fs::read_dir(server.path())?
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().any(|name| name == "TEST.TXT"));
+    assert!(!names.iter().any(|name| name == "test.txt"));
+    Ok(())
+}
+
+#[rstest]
+fn move_case_only_rename_overwrite_false(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let origin_url = format!("{}test.txt", server.url());
+    let new_url = format!("{}TEST.TXT", server.url());
+    let resp = fetch!(b"MOVE", &origin_url)
+        .header("Destination", &new_url)
+        .header("Overwrite", "F")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let resp = reqwest::blocking::get(&new_url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "This is test.txt");
+    let names: Vec<String> = std::fs::read_dir(server.path())?
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().any(|name| name == "TEST.TXT"));
+    assert!(!names.iter().any(|name| name == "test.txt"));
+    Ok(())
+}
+
+#[rstest]
+fn move_overwrite_nonempty_directory(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    let src = server.path().join("src-dir");
+    let dest = server.path().join("dest-dir");
+    std::fs::create_dir(&src)?;
+    std::fs::write(src.join("src.txt"), b"source")?;
+    std::fs::create_dir(&dest)?;
+    std::fs::write(dest.join("dest.txt"), b"destination")?;
+
+    let resp = fetch!(b"MOVE", format!("{}src-dir", server.url()))
+        .header("Destination", format!("{}dest-dir", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.headers().get("x-rufile-error-code").unwrap(), "conflict");
+    assert_eq!(resp.text()?, "Conflict: destination directory is not empty");
+    assert_eq!(std::fs::read(src.join("src.txt"))?, b"source");
+    assert_eq!(std::fs::read(dest.join("dest.txt"))?, b"destination");
+    Ok(())
+}
+
+#[rstest]
+fn move_directory_case_only_rename(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    if !utils::fs_folds_case(server.path()) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(server.path().join("mydir"))?;
+    std::fs::write(server.path().join("mydir/a.txt"), "DATA")?;
+    let resp = fetch!(b"MOVE", format!("{}mydir", server.url()))
+        .header("Destination", format!("{}MYDIR", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert_eq!(
+        std::fs::read_to_string(server.path().join("MYDIR/a.txt"))?,
+        "DATA"
+    );
+    let names: Vec<String> = std::fs::read_dir(server.path())?
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().any(|name| name == "MYDIR"));
+    assert!(!names.iter().any(|name| name == "mydir"));
     Ok(())
 }
 

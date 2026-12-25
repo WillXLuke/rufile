@@ -35,6 +35,80 @@ fn default_not_exist_dir(server: TestServer) -> Result<(), Error> {
 }
 
 #[rstest]
+fn allow_upload_new_file_editor(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    let path = server.path().join("fresh.txt");
+    let url = format!("{}fresh.txt?edit&new", server.url());
+    let resp = fetch!(b"GET", &url).send()?;
+    assert_eq!(resp.status(), 200);
+    let json = utils::retrieve_json(&resp.text()?).unwrap();
+    assert_eq!(json["kind"].as_str(), Some("New"));
+    assert_eq!(json["editable"].as_bool(), Some(true));
+    assert_eq!(json["allow_upload"].as_bool(), Some(true));
+    assert_eq!(json["allow_delete"].as_bool(), Some(false));
+    assert!(!path.exists());
+
+    let url = format!("{}fresh.txt", server.url());
+    let resp = fetch!(b"PUT", &url)
+        .body(b"fresh content".to_vec())
+        .send()?;
+    assert_eq!(resp.status(), 201);
+    assert_eq!(std::fs::read(&path)?, b"fresh content");
+    Ok(())
+}
+
+#[rstest]
+fn new_file_editor_requires_upload(server: TestServer) -> Result<(), Error> {
+    let url = format!("{}fresh.txt?edit&new", server.url());
+    let resp = fetch!(b"GET", &url).send()?;
+    assert_eq!(resp.status(), 403);
+    assert_eq!(
+        resp.headers().get("x-rufile-error-code").unwrap(),
+        "upload-disabled"
+    );
+    Ok(())
+}
+
+#[rstest]
+fn new_file_editor_existing_file_keeps_overwrite_rules(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    let url = format!("{}test.txt?edit&new", server.url());
+    let resp = fetch!(b"GET", &url).send()?;
+    assert_eq!(resp.status(), 200);
+    let json = utils::retrieve_json(&resp.text()?).unwrap();
+    assert_eq!(json["kind"].as_str(), Some("Edit"));
+    assert_eq!(json["allow_delete"].as_bool(), Some(false));
+    Ok(())
+}
+
+#[rstest]
+fn new_file_editor_rejects_unusable_ancestor(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    let url = format!("{}test.txt/child?edit&new", server.url());
+    let resp = fetch!(b"GET", &url).send()?;
+    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.headers().get("x-rufile-error-code").unwrap(), "conflict");
+
+    let url = format!("{}new-dir/child?edit&new", server.url());
+    let resp = fetch!(b"GET", &url).send()?;
+    assert_eq!(resp.status(), 200);
+    let json = utils::retrieve_json(&resp.text()?).unwrap();
+    assert_eq!(json["kind"].as_str(), Some("New"));
+
+    let resp = fetch!(b"HEAD", &url).send()?;
+    assert_eq!(resp.status(), 200);
+
+    let url = format!("{}test.txt/child?edit&new", server.url());
+    let resp = fetch!(b"HEAD", &url).send()?;
+    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.headers().get("x-rufile-error-code").unwrap(), "conflict");
+    Ok(())
+}
+
+#[rstest]
 fn allow_upload_not_exist_dir(
     #[with(&["--allow-upload"])] server: TestServer,
 ) -> Result<(), Error> {

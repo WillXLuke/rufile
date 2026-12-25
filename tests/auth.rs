@@ -39,7 +39,28 @@ fn auth(#[case] server: TestServer, #[case] user: &str, #[case] pass: &str) -> R
 }
 
 #[rstest]
-fn auth_digest_replay(
+fn auth_digest_shared_nonce_secret(
+    #[with(&["--auth", "user:pass@/:rw", "--set", "nonce-secret=shared-nonce-secret"])]
+    #[from(server)]
+    server_a: TestServer,
+    #[with(&["--auth", "user:pass@/:rw", "--set", "nonce-secret=shared-nonce-secret"])]
+    #[from(server)]
+    server_b: TestServer,
+) -> Result<(), Error> {
+    let url_a = server_a.url();
+    let url_b = server_b.url();
+    let challenge = fetch!(b"GET", url_a.clone()).send()?;
+    assert_eq!(challenge.status(), 401);
+    let authorization = digest_authorization(fetch!(b"GET", url_a), &challenge, "user", "pass")?;
+    let resp = fetch!(b"GET", url_b)
+        .header("Authorization", &authorization)
+        .send()?;
+    assert_eq!(resp.status(), 200);
+    Ok(())
+}
+
+#[rstest]
+fn auth_digest_replay_and_uri_binding(
     #[with(&["--auth", "user:pass@/:rw", "-A"])] server: TestServer,
 ) -> Result<(), Error> {
     let url = format!("{}file1", server.url());
@@ -66,12 +87,16 @@ fn auth_digest_replay(
         .send()?;
     assert_eq!(resp.status(), 401);
 
-    // Replaying it on the original path must be rejected as well.
+    // Digest replay protection is intentionally not tracked, so the same
+    // header remains accepted for the same target while the nonce is valid.
     let resp = fetch!(b"PUT", &url)
-        .body(b"abc".to_vec())
+        .body(b"changed".to_vec())
         .header("Authorization", &authorization)
         .send()?;
-    assert_eq!(resp.status(), 401);
+    assert_eq!(resp.status(), 201);
+    let resp = send_with_digest_auth(fetch!(b"GET", &url), "user", "pass")?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text()?, "changed");
     Ok(())
 }
 
@@ -711,6 +736,28 @@ fn auth_file_permissions(
 }
 
 #[rstest]
+fn auth_new_file_editor_respects_acl(
+    #[with(&["--auth", "user:pass@/:rw,/dir1:ro", "-A"])] server: TestServer,
+) -> Result<(), Error> {
+    let resp = send_with_digest_auth(
+        fetch!(b"GET", format!("{}dir1/new.txt?edit&new", server.url())),
+        "user",
+        "pass",
+    )?;
+    assert_eq!(resp.status(), 403);
+
+    let resp = send_with_digest_auth(
+        fetch!(b"GET", format!("{}new.txt?edit&new", server.url())),
+        "user",
+        "pass",
+    )?;
+    assert_eq!(resp.status(), 200);
+    let json = utils::retrieve_json(&resp.text()?).unwrap();
+    assert_eq!(json["kind"].as_str(), Some("New"));
+    Ok(())
+}
+
+#[rstest]
 fn auth_pathitem_respects_global_flags(
     #[with(&["--auth", "user:pass@/:rw"])] server: TestServer,
 ) -> Result<(), Error> {
@@ -994,7 +1041,7 @@ fn token_auth(#[with(&["-a", "user:pass@/"])] server: TestServer) -> Result<(), 
 
 #[rstest]
 fn token_auth_with_configured_secret(
-    #[with(&["-a", "user:pass@/", "--tokengen-secret", "test-secret"])] server: TestServer,
+    #[with(&["-a", "user:pass@/", "--set", "tokengen-secret=test-secret"])] server: TestServer,
 ) -> Result<(), Error> {
     let url = format!("{}index.html?tokengen", server.url());
     let token = fetch!(b"GET", &url)

@@ -140,6 +140,27 @@ access, including writable network or shared mounts, as equivalent to *rufile*-g
 not an account trust boundary; do not assume path rules protect content whose backing filesystem
 can change independently.
 
+### Symbolic link DAGs in archive and search walks
+
+Directory archives (`?zip`) and search (`?q=`) follow symbolic links while walking the tree:
+in-root targets are always followed, and out-of-root targets are followed when
+`--external-symlinks` is enabled. The walk does not deduplicate directories by filesystem
+identity, archive generation has no entry or byte budget, and search limits are disabled by
+default. A directory graph in which multiple symlink paths reach the same subtree therefore
+visits, reads, compresses, and returns that content once per path. A layered DAG can amplify one
+request exponentially in CPU, disk I/O, memory, and response size.
+
+Creating or modifying symlinks requires local filesystem access; *dufs* cannot create them over
+HTTP, so the layout must already exist in the served tree. This is accepted as a trade-off to keep
+walking through symlinked directories and returning every alias path, rather than silently dropping
+duplicate subtrees.
+
+**How to avoid:** Do not enable `--allow-archive` or `--allow-search` on trees that untrusted local
+users or processes can modify, and do not ship symlink DAGs in served trees. Use `--hidden` to
+exclude known symlink-heavy directories, configure `search-max-entries`, `search-max-results`, and
+`search-timeout` for search, and apply authentication or network-level throttling to archive and
+search endpoints.
+
 ### Trusted assets and error page
 
 The `--assets` directory is trusted configuration served before authentication: files reachable
@@ -156,15 +177,23 @@ non-sensitive file.
 
 ### Authentication protocol and credential-handling limits
 
-Digest authentication uses MD5 because the protocol requires it. A `$6$` password-hash account
+Digest authentication uses MD5 because the protocol requires it. It does not track nonce counts, so
+a captured `Authorization` header can be replayed against the same method and request target until
+the nonce expires (`digest-auth-timeout`, one hour by default); `qop=auth` also does not authenticate
+the request body. A `$6$` password-hash account
 cannot verify Digest, so when any account uses one *rufile* advertises only Basic authentication;
 without TLS, the password is then sent in clear text. There is no login rate limiting or account
-lockout. Plaintext passwords and the share-token signing secret (`--tokengen-secret`,
-`RUFILE_TOKENGEN_SECRET`, or the configuration file) on the command line or in configuration files can
-leak through process listings or file permissions.
+lockout. Plaintext passwords and the share-token signing secret (`--set tokengen-secret=...`,
+`RUFILE_SET`, or `set:` in the configuration file) on the command line or in configuration files can
+leak through process listings or file permissions. Digest nonce signing uses a dedicated secret
+(`--set nonce-secret=...`, `RUFILE_SET`, or `set:` in the configuration file), random per process when omitted;
+a weak configured secret can be guessed offline from an unauthenticated challenge. Reusing a nonce
+secret across environments lets a matching captured `Authorization` header be replayed there until
+the nonce expires.
 
-**How to avoid:** Put TLS in front of *rufile* and use strong, random, long passwords; add network-level
-throttling or access controls; avoid plaintext passwords and the signing secret on the command line;
+**How to avoid:** Put TLS in front of *rufile* and use strong, random, long passwords; keep
+`digest-auth-timeout` short; add network-level throttling or access controls; avoid plaintext
+passwords and signing secrets on the command line; use a long random nonce secret per environment;
 protect configuration files; and restrict process visibility.
 
 ### `--external-symlinks`

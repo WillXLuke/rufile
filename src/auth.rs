@@ -2,6 +2,7 @@
 use crate::args::DEFAULT_DIGEST_AUTH_TIMEOUT;
 use crate::{
     args::Args,
+    path_utils::{is_symlink_entry, path_identity, resolve_target_rel, ResolvedTarget},
     server::Response,
     utils::{
         contains_ntfs_stream_syntax, is_valid_new_component, name_collision_key, names_conflict,
@@ -15,44 +16,22 @@ use ed25519_dalek::{ed25519::signature::Signer, Signature, SigningKey};
 use headers::HeaderValue;
 use hyper::{header::WWW_AUTHENTICATE, Method};
 use indexmap::IndexMap;
-use lazy_static::lazy_static;
 use md5::Context;
 use sha2::{Digest, Sha256};
 use sha_crypt::PasswordVerifier;
 use std::{
     collections::HashMap,
     fmt,
-    path::{Component, Path, PathBuf},
-    sync::Mutex,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use uuid::Uuid;
 
 const REALM: &str = "RUFILE";
-/// Upper bound on replay counters kept for a single user. Reaching it evicts
-/// entries belonging to that same user only, so one authenticated client can
-/// never clear another user's replay state. Expired entries are pruned on
-/// access, and the number of configured accounts bounds the total table size.
-const MAX_NONCE_COUNTS_PER_USER: usize = 1024;
 /// Upper bound on the depth of an auth rule path. The permission tree is built
 /// and traversed recursively, so an absurdly deep rule would otherwise risk a
 /// stack overflow (which aborts the process under `panic = "abort"`).
 const MAX_ACCESS_PATH_DEPTH: usize = 128;
-
-lazy_static! {
-    static ref NONCESTARTHASH: Context = {
-        let mut h = Context::new();
-        h.consume(Uuid::new_v4().as_bytes());
-        h.consume(std::process::id().to_be_bytes());
-        h
-    };
-    /// Highest `nc` seen for each `(nonce, user)` pair, together with the unix
-    /// time at which the entry can be dropped. Digest replay protection relies
-    /// on this table: a nonce may be used many times (with increasing counts),
-    /// but the same count must never be accepted twice.
-    static ref NONCE_COUNTS: Mutex<HashMap<(String, String), (u32, u64)>> =
-        Mutex::new(HashMap::new());
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessControl {
@@ -61,6 +40,7 @@ pub struct AccessControl {
     users: IndexMap<String, (String, AccessPaths)>,
     anonymous: Option<AccessPaths>,
     tokengen_secret: TokengenSecret,
+    nonce_secret: NonceSecret,
 }
 
 impl Default for AccessControl {
@@ -71,6 +51,7 @@ impl Default for AccessControl {
             users: IndexMap::new(),
             anonymous: Some(AccessPaths::new(AccessPerm::ReadWrite)),
             tokengen_secret: TokengenSecret::random(),
+            nonce_secret: NonceSecret::random(),
         }
     }
 }
@@ -97,6 +78,8 @@ impl AccessControl {
                     bail!("Invalid auth `{rule}`");
                 }
                 account_paths_pairs.push((user, pass, paths));
+            } else {
+                bail!("Invalid auth `{rule}`");
             }
         }
         let mut anonymous = None;
@@ -140,6 +123,7 @@ impl AccessControl {
             users,
             anonymous,
             tokengen_secret: TokengenSecret::random(),
+            nonce_secret: NonceSecret::random(),
         })
     }
 
@@ -150,6 +134,17 @@ impl AccessControl {
             bail!("Invalid tokengen-secret, must not be empty");
         }
         self.tokengen_secret = TokengenSecret::from_str(secret);
+        Ok(())
+    }
+
+    /// Configure the secret used to sign Digest authentication nonces.
+    /// When not configured, each `AccessControl` instance starts with a random
+    /// secret.
+    pub fn set_nonce_secret(&mut self, secret: &str) -> Result<()> {
+        if secret.trim().is_empty() {
+            bail!("Invalid nonce-secret, must not be empty");
+        }
+        self.nonce_secret = NonceSecret::from_str(secret);
         Ok(())
     }
 
@@ -179,7 +174,6 @@ impl AccessControl {
         request_target: &str,
         authorization: Option<&HeaderValue>,
         token: Option<&String>,
-        guard_options: bool,
         root: &Path,
         digest_auth_timeout: Duration,
     ) -> (Option<String>, Option<GuardedAccess>, bool, bool) {
@@ -214,6 +208,7 @@ impl AccessControl {
                         request_target,
                         &user,
                         pass,
+                        &self.nonce_secret,
                         digest_auth_timeout,
                     ) {
                         AuthResult::Valid => {
@@ -241,7 +236,7 @@ impl AccessControl {
             return (None, None, false, false);
         }
 
-        if !guard_options && method == Method::OPTIONS {
+        if method == Method::OPTIONS {
             return (
                 None,
                 Some(GuardedAccess::new(AccessPerm::ReadOnly)),
@@ -370,9 +365,8 @@ impl AccessControl {
     /// authenticated for the current request.
     ///
     /// This is used for secondary request targets such as WebDAV `Destination`
-    /// headers. It must not validate the credentials again: digest replay
-    /// protection records the request's nonce count once, so a second check
-    /// with the same `Authorization` header would reject the request.
+    /// headers. It only checks the already authenticated principal's access
+    /// rules and does not validate credentials again.
     pub async fn guard_for(
         &self,
         user: Option<&str>,
@@ -592,6 +586,13 @@ impl AccessPaths {
                 Some((path, "rw")) => (path, AccessPerm::ReadWrite),
                 _ => return None,
             };
+            // Empty items from an accidental `,,` or a permission-only `:rw`
+            // item must not silently parse as the root path and grant
+            // permission on the whole tree. Explicit root rules like `/` or
+            // `/:rw` still have a non-empty path here.
+            if path.is_empty() {
+                return None;
+            }
             let trimmed = path.trim_matches('/');
             if !trimmed.is_empty() && trimmed.split('/').count() > MAX_ACCESS_PATH_DEPTH {
                 return None;
@@ -1062,7 +1063,7 @@ pub fn www_authenticate(res: &mut Response, args: &Args, stale: bool) -> Result<
         let basic = HeaderValue::from_str(&format!("Basic realm=\"{REALM}\""))?;
         res.headers_mut().insert(WWW_AUTHENTICATE, basic);
     } else {
-        let nonce = create_nonce()?;
+        let nonce = create_nonce(&args.auth.nonce_secret)?;
         let stale = if stale { ", stale=true" } else { "" };
         let digest = HeaderValue::from_str(&format!(
             "Digest realm=\"{REALM}\", nonce=\"{nonce}\", qop=\"auth\"{stale}"
@@ -1096,12 +1097,12 @@ pub enum AuthResult {
     /// Credentials are valid, but the Digest nonce has expired. The client
     /// should retry with a fresh nonce without re-prompting the user.
     Stale,
-    /// Credentials are missing, malformed, forged, or replayed.
+    /// Credentials are missing, malformed, or forged.
     Invalid,
 }
 
 #[cfg(test)]
-pub fn check_auth(
+fn check_auth(
     authorization: &HeaderValue,
     method: &str,
     request_target: &str,
@@ -1114,16 +1115,18 @@ pub fn check_auth(
         request_target,
         auth_user,
         auth_pass,
+        &NonceSecret::from_str("test-nonce-secret"),
         DEFAULT_DIGEST_AUTH_TIMEOUT,
     )
 }
 
-pub fn check_auth_with_timeout(
+fn check_auth_with_timeout(
     authorization: &HeaderValue,
     method: &str,
     request_target: &str,
     auth_user: &str,
     auth_pass: &str,
+    nonce_secret: &NonceSecret,
     digest_auth_timeout: Duration,
 ) -> AuthResult {
     if let Some(value) = strip_prefix(authorization.as_bytes(), b"Basic ") {
@@ -1165,6 +1168,7 @@ pub fn check_auth_with_timeout(
             request_target,
             auth_user,
             auth_pass,
+            nonce_secret,
             digest_auth_timeout,
         )
         .unwrap_or(AuthResult::Invalid)
@@ -1181,6 +1185,7 @@ fn check_digest_auth(
     request_target: &str,
     auth_user: &str,
     auth_pass: &str,
+    nonce_secret: &NonceSecret,
     digest_auth_timeout: Duration,
 ) -> Option<AuthResult> {
     let digest_map = to_headermap(value).ok()?;
@@ -1204,7 +1209,7 @@ fn check_digest_auth(
     // `Ok(false)` means the nonce is authentic but expired. The response is
     // still verified below so an expired nonce can be answered with
     // `stale=true` instead of forcing the client to prompt the user again.
-    let nonce_valid = match validate_nonce(nonce, digest_auth_timeout) {
+    let nonce_valid = match validate_nonce(nonce, nonce_secret, digest_auth_timeout) {
         Ok(v) => v,
         Err(_) => return Some(AuthResult::Invalid),
     };
@@ -1224,8 +1229,11 @@ fn check_digest_auth(
         return Some(AuthResult::Invalid);
     }
     // `nc` and `cnonce` are mandatory for qop=auth (RFC 7616 §3.4.1) and are
-    // what let the server detect replays below.
+    // part of the response digest.
     let nc = digest_map.get(b"nc".as_ref())?;
+    if nc.len() != 8 || !nc.iter().all(u8::is_ascii_hexdigit) {
+        return Some(AuthResult::Invalid);
+    }
     let cnonce = digest_map.get(b"cnonce".as_ref())?;
 
     let mut c = Context::new();
@@ -1248,73 +1256,11 @@ fn check_digest_auth(
 
     if !nonce_valid {
         // The digest is valid but the nonce is too old. A compliant client
-        // retries with the fresh nonce and does not re-prompt the user. Do not
-        // record `nc` for a dead nonce.
+        // retries with the fresh nonce and does not re-prompt the user.
         return Some(AuthResult::Stale);
     }
 
-    // Only record the nonce count once the response has been verified, so
-    // unauthenticated clients cannot grow the table.
-    if !record_nonce_count(
-        std::str::from_utf8(nonce).ok()?,
-        auth_user,
-        nc,
-        digest_auth_timeout,
-    ) {
-        return Some(AuthResult::Invalid);
-    }
     Some(AuthResult::Valid)
-}
-
-/// Remember the highest `nc` seen for `(nonce, user)` and reject values that
-/// were already used. Digest `nc` is an 8-digit hexadecimal counter that must
-/// strictly increase for a given nonce; seeing the same value twice means the
-/// Authorization header was replayed (RFC 7616 §3.2.2). Returns `false` for
-/// malformed or replayed counts.
-fn record_nonce_count(nonce: &str, user: &str, nc: &[u8], digest_auth_timeout: Duration) -> bool {
-    if nc.len() != 8 || !nc.iter().all(u8::is_ascii_hexdigit) {
-        return false;
-    }
-    let Ok(nc) = std::str::from_utf8(nc) else {
-        return false;
-    };
-    let Ok(nc) = u32::from_str_radix(nc, 16) else {
-        return false;
-    };
-
-    let now = unix_now().as_secs();
-    let expires = now.saturating_add(digest_auth_timeout.as_secs().max(1));
-    let mut nonce_counts = NONCE_COUNTS.lock().unwrap();
-    nonce_counts.retain(|_, (_, expires)| *expires > now);
-    let key = (nonce.to_string(), user.to_string());
-    if let Some((count, _)) = nonce_counts.get_mut(&key) {
-        if nc <= *count {
-            return false;
-        }
-        *count = nc;
-        return true;
-    }
-    let user_entries = nonce_counts
-        .keys()
-        .filter(|(_, entry_user)| entry_user == user)
-        .count();
-    if user_entries >= MAX_NONCE_COUNTS_PER_USER {
-        // Evict only state owned by this user. Never clear or evict other
-        // users' counters: one authenticated client must not be able to reset
-        // replay protection for another account.
-        let evict = nonce_counts
-            .keys()
-            .find(|(_, entry_user)| entry_user == user)
-            .cloned();
-        match evict {
-            Some(evict) => {
-                nonce_counts.remove(&evict);
-            }
-            None => return false,
-        }
-    }
-    nonce_counts.insert(key, (nc, expires));
-    true
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1326,12 +1272,16 @@ impl fmt::Debug for TokengenSecret {
     }
 }
 
+fn random_secret() -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes
+}
+
 impl TokengenSecret {
     fn random() -> Self {
-        let mut bytes = [0u8; 32];
-        bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
-        bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
-        Self(bytes)
+        Self(random_secret())
     }
 
     fn from_str(secret: &str) -> Self {
@@ -1340,6 +1290,55 @@ impl TokengenSecret {
         hasher.update(secret.as_bytes());
         Self(hasher.finalize().into())
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct NonceSecret([u8; 32]);
+
+impl fmt::Debug for NonceSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NonceSecret(..)")
+    }
+}
+
+impl NonceSecret {
+    fn random() -> Self {
+        Self(random_secret())
+    }
+
+    fn from_str(secret: &str) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"rufile-nonce-secret-v1\0");
+        hasher.update(secret.as_bytes());
+        Self(hasher.finalize().into())
+    }
+
+    fn tag(&self, secs: u32, random: u64) -> [u8; 32] {
+        let mut data = [0u8; 12];
+        data[..4].copy_from_slice(&secs.to_be_bytes());
+        data[4..].copy_from_slice(&random.to_be_bytes());
+        hmac_sha256(&self.0, &data)
+    }
+}
+
+fn hmac_sha256(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    key_block[..key.len()].copy_from_slice(key);
+    let mut ipad = [0x36; BLOCK_SIZE];
+    let mut opad = [0x5c; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
 }
 
 fn derive_secret_key(secret: &TokengenSecret, user: &str, pass: &str) -> SigningKey {
@@ -1354,18 +1353,36 @@ fn derive_secret_key(secret: &TokengenSecret, user: &str, pass: &str) -> Signing
 }
 
 /// Layout of a digest nonce: 8 hex digits of time, 16 hex digits of randomness
-/// and 26 hex digits of HMAC. The random part keeps every challenge unique,
-/// which matters because replay counters are tracked per nonce while clients
-/// restart `nc` at 1 for each new challenge.
+/// and 26 hex digits of HMAC. The random part keeps every challenge unique.
 const NONCE_TIME_LEN: usize = 8;
 const NONCE_RANDOM_LEN: usize = 16;
 const NONCE_HASH_LEN: usize = 26;
 const NONCE_HASH_OFFSET: usize = NONCE_TIME_LEN + NONCE_RANDOM_LEN;
 const NONCE_LEN: usize = NONCE_HASH_OFFSET + NONCE_HASH_LEN;
 
+const NONCE_MAX_CLOCK_SKEW_SECS: i64 = 2;
+
 /// Check if a nonce is still valid.
 /// Return an error if it was never valid
-fn validate_nonce(nonce: &[u8], digest_auth_timeout: Duration) -> Result<bool> {
+fn validate_nonce(
+    nonce: &[u8],
+    nonce_secret: &NonceSecret,
+    digest_auth_timeout: Duration,
+) -> Result<bool> {
+    validate_nonce_at(
+        nonce,
+        nonce_secret,
+        digest_auth_timeout,
+        unix_now().as_secs() as i64,
+    )
+}
+
+fn validate_nonce_at(
+    nonce: &[u8],
+    nonce_secret: &NonceSecret,
+    digest_auth_timeout: Duration,
+    secs_now: i64,
+) -> Result<bool> {
     if nonce.len() != NONCE_LEN || !nonce.iter().all(u8::is_ascii_hexdigit) {
         bail!("invalid nonce");
     }
@@ -1376,213 +1393,34 @@ fn validate_nonce(nonce: &[u8], digest_auth_timeout: Duration) -> Result<bool> {
         u32::from_str_radix(&n[..NONCE_TIME_LEN], 16),
         u64::from_str_radix(&n[NONCE_TIME_LEN..NONCE_HASH_OFFSET], 16),
     ) {
-        //check time
-        let now = unix_now();
-        let secs_now = now.as_secs() as u32;
-
-        if let Some(dur) = secs_now.checked_sub(secs_nonce) {
-            //check hash
-            let mut h = NONCESTARTHASH.clone();
-            h.consume(secs_nonce.to_be_bytes());
-            h.consume(random.to_be_bytes());
-            let h = format!("{:x}", h.finalize());
-            if h[..NONCE_HASH_LEN] == n[NONCE_HASH_OFFSET..] {
-                return Ok(Duration::from_secs(dur as u64) < digest_auth_timeout);
+        //check tag before evaluating time so clock skew never turns an authentic nonce into an invalid one
+        let tag = hex::encode(nonce_secret.tag(secs_nonce, random));
+        if constant_time_eq(
+            &tag.as_bytes()[..NONCE_HASH_LEN],
+            &n.as_bytes()[NONCE_HASH_OFFSET..],
+        ) {
+            let age = secs_now - i64::from(secs_nonce);
+            if age < -NONCE_MAX_CLOCK_SKEW_SECS {
+                bail!("nonce timestamp too far in future");
             }
+            if age < 0 {
+                return Ok(true);
+            }
+            return Ok(Duration::from_secs(age as u64) < digest_auth_timeout);
         }
     }
     bail!("invalid nonce");
 }
 
-/// Where a request path resolves to after following symbolic links.
-#[derive(Debug, PartialEq, Eq)]
-enum ResolvedTarget {
-    /// The target is inside the served root, as a `/`-separated relative path.
-    Inside(String),
-    /// The target is outside the served root, where no path rule applies.
-    Outside,
-    /// The target cannot be resolved, for example because of a link loop, a
-    /// dangling intermediate component, or invalid components.
-    Unresolved,
-}
-
-/// Resolve `path` (relative to `root`) to its canonical target.
-///
-/// Missing paths are resolved through their nearest existing ancestor so that
-/// uploads and directory creation are checked against the directory they will
-/// actually land in. A dangling final symlink is resolved through its link
-/// text, since creating a file through it writes to the link target.
-async fn resolve_target_rel(path: &str, root: &Path) -> ResolvedTarget {
-    let path = path.trim_matches('/');
-    if path.is_empty() {
-        return ResolvedTarget::Inside(String::new());
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
     }
-    if Path::new(path)
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return ResolvedTarget::Unresolved;
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
     }
-    let abs = root.join(path);
-    if let Ok(target) = tokio::fs::canonicalize(&abs).await {
-        return match target.strip_prefix(root) {
-            Ok(rel) => match path_to_rel(rel) {
-                Some(rel) => ResolvedTarget::Inside(rel),
-                None => ResolvedTarget::Unresolved,
-            },
-            Err(_) => ResolvedTarget::Outside,
-        };
-    }
-
-    // `canonicalize` fails for a dangling final symlink. Resolve its text
-    // against the canonical parent directory so that `..` and any further
-    // links in the text are resolved by the filesystem, not lexically.
-    if let Ok(meta) = tokio::fs::symlink_metadata(&abs).await {
-        if meta.is_symlink() {
-            let link = match tokio::fs::read_link(&abs).await {
-                Ok(link) => link,
-                Err(_) => return ResolvedTarget::Unresolved,
-            };
-            let parent = match abs.parent() {
-                Some(parent) => parent,
-                None => return ResolvedTarget::Unresolved,
-            };
-            let parent = match tokio::fs::canonicalize(parent).await {
-                Ok(parent) => parent,
-                Err(_) => return ResolvedTarget::Unresolved,
-            };
-            return resolve_missing_rel(&parent.join(link), root).await;
-        }
-    }
-
-    resolve_missing_rel(&abs, root).await
-}
-
-/// Whether the final component of `path` is itself a symbolic link.
-///
-/// Unlike [`resolve_target_rel`], this deliberately does not follow the final
-/// component: a delete or move of a link acts on the link entry, while a path
-/// whose intermediate components contain a link still names the real target.
-async fn is_symlink_entry(path: &str, root: &Path) -> bool {
-    tokio::fs::symlink_metadata(root.join(path.trim_matches('/')))
-        .await
-        .map(|meta| meta.file_type().is_symlink())
-        .unwrap_or(false)
-}
-
-/// Resolve an absolute path whose tail may not exist yet.
-///
-/// The nearest existing ancestor is canonicalized so that every symlink in the
-/// existing prefix is honored, then the missing components are appended. The
-/// input is deliberately not normalized lexically: `..` components must be
-/// resolved by the filesystem, after any preceding symlinks have been followed.
-async fn resolve_missing_rel(abs: &Path, root: &Path) -> ResolvedTarget {
-    let mut ancestor = abs;
-    let mut missing: Vec<&std::ffi::OsStr> = vec![];
-    while tokio::fs::symlink_metadata(ancestor).await.is_err() {
-        let name = match ancestor.file_name() {
-            Some(name) => name,
-            None => return ResolvedTarget::Unresolved,
-        };
-        missing.push(name);
-        ancestor = match ancestor.parent() {
-            Some(parent) => parent,
-            None => return ResolvedTarget::Unresolved,
-        };
-    }
-    let canonical = match tokio::fs::canonicalize(ancestor).await {
-        Ok(canonical) => canonical,
-        Err(_) => return ResolvedTarget::Unresolved,
-    };
-    let mut target = match canonical.strip_prefix(root) {
-        Ok(target) => target.to_path_buf(),
-        Err(_) => return ResolvedTarget::Outside,
-    };
-    for name in missing.into_iter().rev() {
-        target.push(name);
-    }
-    match path_to_rel(&target) {
-        Some(rel) => ResolvedTarget::Inside(rel),
-        None => ResolvedTarget::Unresolved,
-    }
-}
-
-fn path_to_rel(path: &Path) -> Option<String> {
-    let mut parts = vec![];
-    for component in path.components() {
-        if let Component::Normal(name) = component {
-            parts.push(name.to_str()?.to_string());
-        }
-    }
-    Some(parts.join("/"))
-}
-
-/// Identity of a directory entry itself. Unlike `canonicalize`, this does not
-/// follow a symbolic link in the final component, so a rule configured for a
-/// link cannot be matched to the link's target (or vice versa).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum EntryIdentity {
-    #[cfg(unix)]
-    Unix { dev: u64, ino: u64 },
-    #[cfg(windows)]
-    Windows { volume: u32, index: u64 },
-    #[cfg(not(any(unix, windows)))]
-    Unsupported,
-}
-
-#[cfg(unix)]
-fn entry_identity(path: &Path) -> Option<EntryIdentity> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    Some(EntryIdentity::Unix {
-        dev: meta.dev(),
-        ino: meta.ino(),
-    })
-}
-
-#[cfg(windows)]
-fn entry_identity(path: &Path) -> Option<EntryIdentity> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-    // Open the entry itself rather than a symlink target. `access_mode(0)` is
-    // enough to query metadata, while the flags let directories and reparse
-    // points be opened without following them.
-    let file = std::fs::OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .ok()?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-    if ok == 0 {
-        return None;
-    }
-    Some(EntryIdentity::Windows {
-        volume: info.dwVolumeSerialNumber,
-        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    })
-}
-
-#[cfg(not(any(unix, windows)))]
-fn entry_identity(_path: &Path) -> Option<EntryIdentity> {
-    None
-}
-
-/// Resolve the on-disk entry identity of `root/<prefix...>/<name>`.
-async fn path_identity(root: &Path, prefix: &[&str], name: &str) -> Option<EntryIdentity> {
-    let mut path = root.to_path_buf();
-    for part in prefix {
-        path.push(part);
-    }
-    path.push(name);
-    tokio::task::spawn_blocking(move || entry_identity(&path))
-        .await
-        .ok()
-        .flatten()
+    diff == 0
 }
 
 enum AliasMatch<'a> {
@@ -1679,17 +1517,17 @@ fn to_headermap(header: &[u8]) -> Result<HashMap<&[u8], &[u8]>, ()> {
     Ok(ret)
 }
 
-fn create_nonce() -> Result<String> {
+fn create_nonce(nonce_secret: &NonceSecret) -> Result<String> {
     let secs = unix_now().as_secs() as u32;
     let mut random_bytes = [0u8; 8];
     random_bytes.copy_from_slice(&Uuid::new_v4().as_bytes()[..8]);
     let random = u64::from_be_bytes(random_bytes);
-    let mut h = NONCESTARTHASH.clone();
-    h.consume(secs.to_be_bytes());
-    h.consume(random.to_be_bytes());
+    Ok(build_nonce(nonce_secret, secs, random))
+}
 
-    let n = format!("{:08x}{:016x}{:032x}", secs, random, h.finalize());
-    Ok(n[..NONCE_LEN].to_string())
+fn build_nonce(nonce_secret: &NonceSecret, secs: u32, random: u64) -> String {
+    let tag = hex::encode(nonce_secret.tag(secs, random));
+    format!("{:08x}{:016x}{}", secs, random, &tag[..NONCE_HASH_LEN])
 }
 
 fn split_account_paths(s: &str) -> Option<(&str, &str)> {
@@ -1756,10 +1594,21 @@ mod tests {
             "user:pass@/:rw,/dir//secret:ro",
             "user:pass@/:rw,/dir\\secret:ro",
             "user:pass@/:rw,/dir:ro,/dir:rw",
+            "user:pass@/public,,/other",
+            "user:pass@/public,,,,/other",
+            "user:pass@/dir:rw,:rw",
+            "user:pass@/dir:rw,:ro",
+            "@/public,,/other",
+            "@/dir:rw,:rw",
+            "@/dir:rw,:ro",
+            "user@/:rw",
         ] {
             assert!(AccessControl::new(&[rule]).is_err(), "{rule}");
         }
         assert!(AccessControl::new(&["user:pass@/:rw,/dir:ro,/dir/sub:rw"]).is_ok());
+        assert!(AccessControl::new(&["@/"]).is_ok());
+        assert!(AccessControl::new(&["@/:ro"]).is_ok());
+        assert!(AccessControl::new(&["@/:rw"]).is_ok());
     }
 
     #[test]
@@ -2341,56 +2190,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_nonce_table_does_not_clear_other_users() {
-        let victim = "nonce-victim";
-        let attacker = "nonce-attacker";
-        assert!(record_nonce_count(
-            "victim-nonce",
-            victim,
-            b"00000001",
-            Duration::from_secs(3600)
-        ));
-        for i in 0..MAX_NONCE_COUNTS_PER_USER + 8 {
-            assert!(record_nonce_count(
-                &format!("attacker-{i}"),
-                attacker,
-                b"00000001",
-                Duration::from_secs(3600)
-            ));
-        }
-        assert!(!record_nonce_count(
-            "victim-nonce",
-            victim,
-            b"00000001",
-            Duration::from_secs(3600)
-        ));
-    }
-
-    #[test]
-    fn test_nonce_table_is_not_rejected_when_many_users_are_active() {
-        let prefix = "full-table-";
-        {
-            let mut nonce_counts = NONCE_COUNTS.lock().unwrap();
-            for i in 0..10_000 {
-                nonce_counts.insert(
-                    (format!("{prefix}{i}"), format!("{prefix}user")),
-                    (1, u64::MAX),
-                );
-            }
-        }
-        assert!(record_nonce_count(
-            "fresh-nonce",
-            "fresh-user",
-            b"00000001",
-            Duration::from_secs(3600)
-        ));
-        {
-            let mut nonce_counts = NONCE_COUNTS.lock().unwrap();
-            nonce_counts.retain(|(nonce, _), _| !nonce.starts_with(prefix));
-        }
-    }
-
     #[tokio::test]
     async fn test_guard_rejects_ntfs_stream_paths_on_windows() {
         let mut paths = AccessPaths::default();
@@ -2446,32 +2245,76 @@ mod tests {
 
     #[test]
     fn test_validate_nonce_no_panic() {
+        let secret = test_nonce_secret();
         // a multi-byte UTF-8 char straddling the byte-8 boundary must not panic
         let mut nonce = b"0000000".to_vec();
         nonce.extend_from_slice("é".as_bytes());
         nonce.extend_from_slice(&[b'A'; NONCE_LEN - 9]);
         assert_eq!(nonce.len(), NONCE_LEN);
-        assert!(validate_nonce(&nonce, DEFAULT_DIGEST_AUTH_TIMEOUT).is_err());
+        assert!(validate_nonce(&nonce, &secret, DEFAULT_DIGEST_AUTH_TIMEOUT).is_err());
 
-        assert!(validate_nonce(b"short", DEFAULT_DIGEST_AUTH_TIMEOUT).is_err());
-        assert!(validate_nonce(&[0xff; NONCE_LEN], DEFAULT_DIGEST_AUTH_TIMEOUT).is_err());
+        assert!(validate_nonce(b"short", &secret, DEFAULT_DIGEST_AUTH_TIMEOUT).is_err());
+        assert!(validate_nonce(&[0xff; NONCE_LEN], &secret, DEFAULT_DIGEST_AUTH_TIMEOUT).is_err());
 
         // a freshly created nonce still validates
-        let nonce = create_nonce().unwrap();
+        let nonce = create_nonce(&secret).unwrap();
         assert!(matches!(
-            validate_nonce(nonce.as_bytes(), DEFAULT_DIGEST_AUTH_TIMEOUT),
+            validate_nonce(nonce.as_bytes(), &secret, DEFAULT_DIGEST_AUTH_TIMEOUT),
             Ok(true)
         ));
 
         // nonces minted back to back must differ, even within the same second
-        assert_ne!(nonce, create_nonce().unwrap());
+        assert_ne!(nonce, create_nonce(&secret).unwrap());
+    }
+
+    #[test]
+    fn test_nonce_secret_cross_instance() {
+        let a = NonceSecret::from_str("shared-nonce-secret");
+        let b = NonceSecret::from_str("shared-nonce-secret");
+        let other = NonceSecret::from_str("other-secret");
+        let nonce = build_nonce(&a, unix_now().as_secs() as u32, 42);
+        assert!(validate_nonce(nonce.as_bytes(), &b, DEFAULT_DIGEST_AUTH_TIMEOUT).unwrap());
+        assert!(validate_nonce(nonce.as_bytes(), &other, DEFAULT_DIGEST_AUTH_TIMEOUT).is_err());
+    }
+
+    #[test]
+    fn test_validate_nonce_clock_skew() {
+        let secret = test_nonce_secret();
+        let now: i64 = 1_700_000_000;
+        let timeout = Duration::from_secs(300);
+
+        for skew in 0..=NONCE_MAX_CLOCK_SKEW_SECS {
+            let nonce = build_nonce(&secret, (now + skew) as u32, 42);
+            assert!(validate_nonce_at(nonce.as_bytes(), &secret, timeout, now).unwrap());
+        }
+
+        let far_future = build_nonce(&secret, (now + NONCE_MAX_CLOCK_SKEW_SECS + 1) as u32, 42);
+        assert!(validate_nonce_at(far_future.as_bytes(), &secret, timeout, now).is_err());
+
+        let forged_future =
+            build_nonce(&NonceSecret::from_str("other-secret"), (now + 1) as u32, 42);
+        assert!(validate_nonce_at(forged_future.as_bytes(), &secret, timeout, now).is_err());
+
+        let expired = build_nonce(&secret, (now - timeout.as_secs() as i64) as u32, 42);
+        assert!(!validate_nonce_at(expired.as_bytes(), &secret, timeout, now).unwrap());
+    }
+
+    #[test]
+    fn test_nonce_secret_default_is_random_and_empty_rejected() {
+        let a = NonceSecret::random();
+        let b = NonceSecret::random();
+        assert_ne!(a, b);
+        let mut auth = AccessControl::new(&["user:pass@/:rw"]).unwrap();
+        assert!(auth.set_nonce_secret("").is_err());
+        assert!(auth.set_nonce_secret("   ").is_err());
     }
 
     #[test]
     fn test_validate_nonce_custom_timeout() {
+        let secret = test_nonce_secret();
         let nonce = nonce_with_offset(120);
-        assert!(!validate_nonce(nonce.as_bytes(), Duration::from_secs(60)).unwrap());
-        assert!(validate_nonce(nonce.as_bytes(), Duration::from_secs(300)).unwrap());
+        assert!(!validate_nonce(nonce.as_bytes(), &secret, Duration::from_secs(60)).unwrap());
+        assert!(validate_nonce(nonce.as_bytes(), &secret, Duration::from_secs(300)).unwrap());
 
         let user = "custom-timeout";
         let auth = digest_authorization(user, "pass", &nonce, "/file.txt", "00000001");
@@ -2482,6 +2325,7 @@ mod tests {
                 "/file.txt",
                 user,
                 "pass",
+                &secret,
                 Duration::from_secs(60)
             ),
             AuthResult::Stale
@@ -2495,22 +2339,23 @@ mod tests {
                 "/file.txt",
                 user,
                 "pass",
+                &secret,
                 Duration::from_secs(300)
             ),
             AuthResult::Valid
         );
     }
 
+    fn test_nonce_secret() -> NonceSecret {
+        NonceSecret::from_str("test-nonce-secret")
+    }
+
     /// Mint a valid nonce whose timestamp is `offset` seconds in the past.
-    /// Tests use distinct offsets so they do not share replay state.
+    /// Tests use distinct offsets so they do not share nonces.
     fn nonce_with_offset(offset: u32) -> String {
         let secs = (unix_now().as_secs() as u32).saturating_sub(offset);
         let random = offset as u64 + 1;
-        let mut h = NONCESTARTHASH.clone();
-        h.consume(secs.to_be_bytes());
-        h.consume(random.to_be_bytes());
-        let n = format!("{:08x}{:016x}{:032x}", secs, random, h.finalize());
-        n[..NONCE_LEN].to_string()
+        build_nonce(&test_nonce_secret(), secs, random)
     }
 
     fn digest_authorization(
@@ -2578,7 +2423,7 @@ mod tests {
     }
 
     #[test]
-    fn test_digest_replay_is_rejected() {
+    fn test_digest_replay_is_allowed() {
         let user = "replay-user";
         let nonce = nonce_with_offset(30);
         let auth = digest_authorization(user, "pass", &nonce, "/file.txt", "00000001");
@@ -2586,43 +2431,28 @@ mod tests {
             check_auth(&auth, "GET", "/file.txt", user, "pass"),
             AuthResult::Valid
         );
-        // replaying the exact same header must fail
+        // Digest replay protection is intentionally not tracked: replaying the
+        // same header while the nonce is valid is accepted.
         assert_eq!(
             check_auth(&auth, "GET", "/file.txt", user, "pass"),
-            AuthResult::Invalid
+            AuthResult::Valid
         );
-        // a higher nonce count is accepted
+        // Counts out of order and repeated are accepted for the same reason.
         let next = digest_authorization(user, "pass", &nonce, "/file.txt", "00000002");
         assert_eq!(
             check_auth(&next, "GET", "/file.txt", user, "pass"),
             AuthResult::Valid
         );
-        // and going backwards is a replay
         let older = digest_authorization(user, "pass", &nonce, "/file.txt", "00000001");
         assert_eq!(
             check_auth(&older, "GET", "/file.txt", user, "pass"),
-            AuthResult::Invalid
+            AuthResult::Valid
         );
-        // malformed / non-8-digit counts are rejected
+        // malformed / non-8-digit counts are still rejected
         let malformed = digest_authorization(user, "pass", &nonce, "/file.txt", "000003");
         assert_eq!(
             check_auth(&malformed, "GET", "/file.txt", user, "pass"),
             AuthResult::Invalid
-        );
-    }
-
-    #[test]
-    fn test_digest_nonce_count_is_per_user() {
-        let nonce = nonce_with_offset(40);
-        let alice = digest_authorization("alice", "pass", &nonce, "/file.txt", "00000001");
-        let bob = digest_authorization("bob", "pass", &nonce, "/file.txt", "00000001");
-        assert_eq!(
-            check_auth(&alice, "GET", "/file.txt", "alice", "pass"),
-            AuthResult::Valid
-        );
-        assert_eq!(
-            check_auth(&bob, "GET", "/file.txt", "bob", "pass"),
-            AuthResult::Valid
         );
     }
 

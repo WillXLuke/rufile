@@ -248,7 +248,37 @@ fn head_dir_search(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
         resp.headers().get("content-type").unwrap(),
         "text/html; charset=utf-8"
     );
+    assert!(resp.headers().get("x-rufile-search-truncated").is_none());
     assert_eq!(resp.text()?, "");
+    Ok(())
+}
+
+#[rstest]
+fn head_dynamic_dir_omits_content_length(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    for suffix in ["", "?simple", "?json", "?noscript", "?q=test.html"] {
+        let url = format!("{}{}", server.url(), suffix);
+        let get = fetch!(b"GET", &url).send()?;
+        assert_eq!(get.status(), 200);
+        assert!(
+            get.headers().contains_key("content-length"),
+            "GET {suffix} should have Content-Length"
+        );
+        let get_content_type = get.headers().get("content-type").cloned();
+
+        // HEAD does not list/search the directory, so it cannot know the GET
+        // body length and must not advertise a mismatched Content-Length.
+        let head = fetch!(b"HEAD", &url).send()?;
+        assert_eq!(head.status(), 200);
+        assert!(
+            !head.headers().contains_key("content-length"),
+            "HEAD {suffix} should not have Content-Length"
+        );
+        assert_eq!(
+            head.headers().get("content-type").cloned(),
+            get_content_type
+        );
+        assert_eq!(head.text()?, "");
+    }
     Ok(())
 }
 
@@ -396,8 +426,11 @@ fn get_file_edit(server: TestServer) -> Result<(), Error> {
 fn get_file_edit_bin(server: TestServer) -> Result<(), Error> {
     let resp = fetch!(b"GET", format!("{}{BIN_FILE}?edit", server.url())).send()?;
     assert_eq!(resp.status(), 200);
-    let editable = retrieve_edit_file(&resp.text().unwrap()).unwrap();
+    let body = resp.text()?;
+    let editable = retrieve_edit_file(&body).unwrap();
     assert!(!editable);
+    let json = utils::retrieve_json(&body).unwrap();
+    assert_eq!(json["kind"].as_str(), Some("Edit"));
     Ok(())
 }
 
@@ -539,5 +572,85 @@ fn resumable_upload(#[with(&["--allow-upload"])] server: TestServer) -> Result<(
     let resp = reqwest::blocking::get(url)?;
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.text().unwrap(), "abc123");
+    Ok(())
+}
+
+#[rstest]
+fn resumable_upload_empty_append(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    let url = format!("{}file1", server.url());
+    let resp = fetch!(b"PUT", &url).body(b"abc".to_vec()).send()?;
+    assert_eq!(resp.status(), 201);
+    let resp = fetch!(b"HEAD", &url).send()?;
+    let etag = resp.headers().get("etag").unwrap().to_str()?;
+    let resp = fetch!(b"PATCH", &url)
+        .header("X-Update-Range", "append")
+        .header("If-Match", etag)
+        .body(Vec::new())
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let resp = reqwest::blocking::get(url)?;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().unwrap(), "abc");
+    Ok(())
+}
+
+#[rstest]
+fn resumable_upload_explicit_eof_offset(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    let url = format!("{}file1", server.url());
+    let resp = fetch!(b"PUT", &url).body(b"abc".to_vec()).send()?;
+    assert_eq!(resp.status(), 201);
+    let resp = fetch!(b"PATCH", &url)
+        .header("X-Update-Range", "bytes=3-5")
+        .body(b"123".to_vec())
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let resp = reqwest::blocking::get(&url)?;
+    assert_eq!(resp.text().unwrap(), "abc123");
+
+    let resp = fetch!(b"PATCH", &url)
+        .header("X-Update-Range", "bytes=6-")
+        .body(b"456".to_vec())
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let resp = reqwest::blocking::get(&url)?;
+    assert_eq!(resp.text().unwrap(), "abc123456");
+
+    let url = format!("{}file2", server.url());
+    let resp = fetch!(b"PUT", &url).body(Vec::new()).send()?;
+    assert_eq!(resp.status(), 201);
+    let resp = fetch!(b"PATCH", &url)
+        .header("X-Update-Range", "bytes=0-")
+        .body(b"xyz".to_vec())
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let resp = reqwest::blocking::get(&url)?;
+    assert_eq!(resp.text().unwrap(), "xyz");
+    Ok(())
+}
+
+#[rstest]
+fn resumable_upload_invalid_offset(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    let url = format!("{}file1", server.url());
+    let resp = fetch!(b"PUT", &url).body(b"abc".to_vec()).send()?;
+    assert_eq!(resp.status(), 201);
+    for range in ["bytes=4-6", "bytes=3-2"] {
+        let resp = fetch!(b"PATCH", &url)
+            .header("X-Update-Range", range)
+            .body(b"123".to_vec())
+            .send()?;
+        assert_eq!(resp.status(), 400);
+        assert_eq!(
+            resp.headers().get("x-rufile-error-code").unwrap(),
+            "invalid-upload-offset"
+        );
+        let resp = reqwest::blocking::get(&url)?;
+        assert_eq!(resp.text().unwrap(), "abc");
+    }
     Ok(())
 }

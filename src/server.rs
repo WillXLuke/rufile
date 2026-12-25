@@ -2,14 +2,20 @@
 
 use crate::args::{SortBy, SortOrder};
 use crate::auth::{www_authenticate, AccessControl, AccessPerm, EntryAccess, GuardedAccess};
-use crate::error::RufileErrorCode;
+use crate::error::{RufileErrorCode, DESTINATION_ENTRY_IS_DIR_HEADER, DESTINATION_IS_DIR_HEADER};
+use crate::http_logger::sanitize_log_value;
 use crate::local_auth;
 use crate::http_utils::{body_full, drain_or_close_body, IncomingStream, LengthLimitedStream};
 use crate::noscript::{detect_noscript, generate_noscript_html};
+use crate::path_utils::{
+    dest_parent_in_dir, has_unusable_ancestor, is_symlink_path, relative_path, resolve_target,
+    resolve_target_rel, same_entry, same_target, symlink_move_would_loop, symlink_targets_entry,
+    ResolvedTarget,
+};
 use crate::utils::{
     contains_ntfs_stream_syntax, decode_uri, encode_uri, get_file_name, glob,
-    is_valid_new_component, join_within, parse_range, to_last_modified, try_get_file_name,
-    ArchivePathMapper,
+    is_valid_new_component, join_within, names_case_equivalent, parse_range, to_last_modified,
+    try_get_file_name, ArchivePathMapper,
 };
 use crate::Args;
 
@@ -164,6 +170,25 @@ enum FsPathResolution {
     Invalid,
 }
 
+struct DestPath {
+    path: PathBuf,
+    case_rename: bool,
+}
+
+/// How a path is checked against the served root when following symlinks.
+#[derive(Clone, Copy)]
+enum RootGuardMode {
+    /// The path's final target must resolve inside the served root.
+    Target,
+    /// COPY sources: an unresolvable final symlink is still a directory entry
+    /// inside its containing directory.
+    CopyEntry,
+    /// MOVE/DELETE/MKCOL: a final symlink is operated on as an entry
+    /// regardless of where it points, so only the containing directory must be
+    /// contained.
+    FinalSymlinkEntry,
+}
+
 pub struct Server {
     args: Args,
     assets_prefix: String,
@@ -208,7 +233,7 @@ impl Server {
         self: Arc<Self>,
         req: Request,
         addr: Option<SocketAddr>,
-    ) -> Result<Response, hyper::Error> {
+    ) -> Result<(Response, bool), hyper::Error> {
         let uri = req.uri().clone();
         let req_version = req.version();
         let expect_continue = req
@@ -226,6 +251,7 @@ impl Server {
         let (parts, body) = req.into_parts();
         let head_req = hyper::Request::from_parts(parts, ());
         let mut body = Some(body);
+        let mut linger_needed = false;
 
         let mut res = match self.clone().handle(head_req, &mut body).await {
             Ok(res) => {
@@ -245,6 +271,7 @@ impl Server {
                 if body.is_none() && req_version == hyper::Version::HTTP_11 {
                     res.headers_mut()
                         .insert(CONNECTION, HeaderValue::from_static("close"));
+                    linger_needed = true;
                 }
                 http_log_data.insert("status".to_string(), status.as_u16().to_string());
                 self.args
@@ -255,13 +282,14 @@ impl Server {
         };
 
         if let Some(remaining) = body {
-            drain_or_close_body(remaining, req_version, expect_continue, &mut res).await;
+            linger_needed =
+                drain_or_close_body(remaining, req_version, expect_continue, &mut res).await;
         }
 
         if enable_cors {
             add_cors(&mut res);
         }
-        Ok(res)
+        Ok((res, linger_needed))
     }
 
     pub async fn handle(
@@ -400,14 +428,6 @@ impl Server {
             .map(|v| v.to_lowercase())
             .unwrap_or_default();
 
-        let is_microsoft_webdav = user_agent.starts_with("microsoft-webdav-miniredir/");
-
-        if is_microsoft_webdav {
-            // microsoft webdav requires this.
-            res.headers_mut()
-                .insert(CONNECTION, HeaderValue::from_static("close"));
-        }
-
         let authorization = headers.get(AUTHORIZATION);
         let request_target = req.uri().to_string();
 
@@ -437,7 +457,6 @@ impl Server {
                     &request_target,
                     authorization,
                     query_params.get("token"),
-                    is_microsoft_webdav,
                     &self.args.serve_path,
                     self.args.set.digest_auth_timeout,
                 )
@@ -539,9 +558,12 @@ impl Server {
         let path = path.as_path();
 
         let meta = fs::metadata(path).await.ok();
-        let (is_miss, is_dir, is_file, size) = match &meta {
-            Some(meta) => (false, meta.is_dir(), meta.is_file(), meta.len()),
-            None => (true, false, false, 0),
+        let entry_exists = fs::symlink_metadata(path).await.is_ok();
+        let target_miss = meta.is_none();
+        let entry_miss = !entry_exists;
+        let (is_dir, is_file, size) = match &meta {
+            Some(meta) => (meta.is_dir(), meta.is_file(), meta.len()),
+            None => (false, false, 0),
         };
 
         let allow_upload = self.args.allow_upload;
@@ -552,7 +574,18 @@ impl Server {
         let render_spa = self.args.render_spa;
         let render_try_index = self.args.render_try_index;
 
-        if self.guard_root_contained(path).await {
+        let guard_root = match method.as_str() {
+            "MOVE" | "DELETE" | "MKCOL" => {
+                self.guard_root_contained(path, RootGuardMode::FinalSymlinkEntry)
+                    .await
+            }
+            "COPY" => {
+                self.guard_root_contained(path, RootGuardMode::CopyEntry)
+                    .await
+            }
+            _ => self.guard_root_contained(path, RootGuardMode::Target).await,
+        };
+        if guard_root {
             self.handle_not_found(&query_params, head_only, &mut res)
                 .await?;
             return Ok(res);
@@ -688,6 +721,17 @@ impl Server {
                         self.handle_send_file(path, headers, head_only, &mut res)
                             .await?;
                     }
+                } else if entry_miss
+                    && has_query_flag(&query_params, "edit")
+                    && has_query_flag(&query_params, "new")
+                {
+                    if req_path.ends_with('/') {
+                        self.handle_not_found(&query_params, head_only, &mut res)
+                            .await?;
+                    } else {
+                        self.handle_new_file(path, head_only, user, &access_paths, &mut res)
+                            .await?;
+                    }
                 } else if render_spa {
                     self.handle_render_spa(path, &query_params, headers, head_only, user, &mut res)
                         .await?;
@@ -715,6 +759,10 @@ impl Server {
                     RufileErrorCode::IsADirectory.respond(&mut res);
                 } else if !allow_upload {
                     RufileErrorCode::UploadDisabled.respond(&mut res);
+                } else if headers.contains_key(CONTENT_RANGE) {
+                    // Partial PUT is not supported; ignoring the header would
+                    // replace the whole file with the partial content.
+                    RufileErrorCode::PartialPutNotSupported.respond(&mut res);
                 } else if !allow_delete && size > 0 {
                     RufileErrorCode::DeleteDisabled.respond(&mut res);
                 } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
@@ -725,7 +773,7 @@ impl Server {
                 }
             }
             Method::PATCH => {
-                if is_miss {
+                if target_miss {
                     status_not_found(&mut res);
                 } else if !allow_upload {
                     RufileErrorCode::UploadDisabled.respond(&mut res);
@@ -762,7 +810,7 @@ impl Server {
             Method::DELETE => {
                 if !allow_delete {
                     RufileErrorCode::DeleteDisabled.respond(&mut res);
-                } else if !is_miss {
+                } else if !entry_miss {
                     if is_dir && Self::has_restricted_descendant(&access_paths) {
                         RufileErrorCode::ReadonlyDescendant.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
@@ -807,7 +855,7 @@ impl Server {
                     }
                 }
                 "PROPPATCH" => {
-                    if is_file {
+                    if !target_miss {
                         if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                             self.handle_proppatch(req_path, &mut res).await?;
                         }
@@ -818,7 +866,7 @@ impl Server {
                 "MKCOL" => {
                     if !allow_upload {
                         RufileErrorCode::UploadDisabled.respond(&mut res);
-                    } else if !is_miss {
+                    } else if !entry_miss {
                         RufileErrorCode::AlreadyExists.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                         self.handle_mkcol(path, &mut res).await?;
@@ -827,7 +875,7 @@ impl Server {
                 "COPY" => {
                     if !allow_upload {
                         RufileErrorCode::UploadDisabled.respond(&mut res);
-                    } else if is_miss {
+                    } else if entry_miss {
                         status_not_found(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                         self.handle_copy(path, &req, user.as_deref(), &mut res)
@@ -839,7 +887,7 @@ impl Server {
                         RufileErrorCode::UploadDisabled.respond(&mut res);
                     } else if !allow_delete {
                         RufileErrorCode::DeleteDisabled.respond(&mut res);
-                    } else if is_miss {
+                    } else if entry_miss {
                         status_not_found(&mut res);
                     } else if is_dir && Self::has_restricted_descendant(&access_paths) {
                         RufileErrorCode::ReadonlyDescendant.respond(&mut res);
@@ -859,7 +907,7 @@ impl Server {
                 }
                 "UNLOCK" => {
                     // Fake unlock
-                    if is_miss {
+                    if target_miss {
                         status_not_found(&mut res);
                     }
                 }
@@ -1167,7 +1215,11 @@ impl Server {
             )
             .await;
             if let Err(e) = result {
-                error!("Failed to zip {}, {e}", path.display());
+                error!(
+                    "Failed to zip {}, {}",
+                    sanitize_log_value(&path.display().to_string()),
+                    sanitize_log_value(&e.to_string())
+                );
                 if let Some(job) = &job {
                     job.failed.store(true, atomic::Ordering::Relaxed);
                     job.finished.store(true, atomic::Ordering::Relaxed);
@@ -1210,7 +1262,9 @@ impl Server {
                 .await;
             let index_rel = self.relative_parts(&index_path).join("/");
             !access.perm.indexonly()
-                && !self.guard_root_contained(&index_path).await
+                && !self
+                    .guard_root_contained(&index_path, RootGuardMode::Target)
+                    .await
                 && self
                     .args
                     .auth
@@ -1291,7 +1345,9 @@ impl Server {
                 .auth
                 .can_read(user.as_deref(), INDEX_NAME, &self.args.serve_path)
                 .await
-                && !self.guard_root_contained(&index_path).await
+                && !self
+                    .guard_root_contained(&index_path, RootGuardMode::Target)
+                    .await
             {
                 self.handle_send_file(&index_path, headers, head_only, res)
                     .await?;
@@ -1651,19 +1707,21 @@ impl Server {
         access_paths: &GuardedAccess,
         res: &mut Response,
     ) -> Result<()> {
-        let (file, meta) = tokio::join!(fs::File::open(path), fs::metadata(path),);
-        let (file, meta) = (file?, meta?);
+        let meta = fs::metadata(path).await?;
         let href = format!(
             "/{}",
             normalize_path(path.strip_prefix(&self.args.serve_path)?)
         );
-        let mut buffer: Vec<u8> = vec![];
-        file.take(1024).read_to_end(&mut buffer).await?;
-        let editable = meta.len() <= self.args.set.edit_max_size
-            && content_inspector::inspect(&buffer).is_text();
+        let mut editable = false;
+        if meta.is_file() && meta.len() <= self.args.set.edit_max_size {
+            let file = fs::File::open(path).await?;
+            let mut buffer: Vec<u8> = vec![];
+            file.take(1024).read_to_end(&mut buffer).await?;
+            editable = content_inspector::inspect(&buffer).is_text();
+        }
         let readwrite =
             access_paths.perm().readwrite() && self.path_readwrite(path, user.as_deref()).await;
-        let data = EditData {
+        let edit_data = EditData {
             href,
             kind,
             uri_prefix: self.args.uri_prefix.clone(),
@@ -1673,9 +1731,48 @@ impl Server {
             user,
             editable,
         };
+        self.render_edit_page(&edit_data, head_only, res)
+    }
+
+    async fn handle_new_file(
+        &self,
+        path: &Path,
+        head_only: bool,
+        user: Option<String>,
+        access_paths: &GuardedAccess,
+        res: &mut Response,
+    ) -> Result<()> {
+        let readwrite =
+            access_paths.perm().readwrite() && self.path_readwrite(path, user.as_deref()).await;
+        if !self.args.allow_upload || !readwrite {
+            RufileErrorCode::UploadDisabled.respond(res);
+            return Ok(());
+        }
+        if has_unusable_ancestor(path).await {
+            RufileErrorCode::Conflict.respond(res);
+            return Ok(());
+        }
+        let href = format!(
+            "/{}",
+            normalize_path(path.strip_prefix(&self.args.serve_path)?)
+        );
+        let edit_data = EditData {
+            href,
+            kind: DataKind::New,
+            uri_prefix: self.args.uri_prefix.clone(),
+            allow_upload: true,
+            allow_delete: self.args.allow_delete && readwrite,
+            auth: self.args.auth.has_users(),
+            user,
+            editable: true,
+        };
+        self.render_edit_page(&edit_data, head_only, res)
+    }
+
+    fn render_edit_page(&self, data: &EditData, head_only: bool, res: &mut Response) -> Result<()> {
         res.headers_mut()
             .typed_insert(ContentType::from(mime_guess::mime::TEXT_HTML_UTF_8));
-        let index_data = STANDARD.encode(serde_json::to_string(&data)?);
+        let index_data = STANDARD.encode(serde_json::to_string(data)?);
         let output = self
             .render_html(&self.html)
             .replace("__INDEX_DATA__", &index_data);
@@ -1805,8 +1902,27 @@ impl Server {
     }
 
     async fn handle_mkcol(&self, path: &Path, res: &mut Response) -> Result<()> {
-        fs::create_dir_all(path).await?;
-        *res.status_mut() = StatusCode::CREATED;
+        if fs::symlink_metadata(path).await.is_ok() {
+            RufileErrorCode::AlreadyExists.respond(res);
+            return Ok(());
+        }
+        if has_unusable_ancestor(path).await {
+            RufileErrorCode::Conflict.respond(res);
+            return Ok(());
+        }
+        match fs::create_dir_all(path).await {
+            Ok(()) => {
+                *res.status_mut() = StatusCode::CREATED;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::symlink_metadata(path).await.is_ok() {
+                    RufileErrorCode::AlreadyExists.respond(res);
+                } else {
+                    RufileErrorCode::Conflict.respond(res);
+                }
+            }
+            Err(err) => return Err(err.into()),
+        }
         Ok(())
     }
 
@@ -1817,7 +1933,7 @@ impl Server {
         user: Option<&str>,
         res: &mut Response,
     ) -> Result<()> {
-        let dest = match self.extract_dest(req, user, res).await {
+        let dest = match self.extract_dest(req, path, user, res).await {
             Some(dest) => dest,
             None => {
                 return Ok(());
@@ -1830,44 +1946,85 @@ impl Server {
             return Ok(());
         }
 
-        if self.guard_root_contained(&dest).await {
+        let Some(overwrite) = parse_overwrite(req.headers()) else {
+            RufileErrorCode::InvalidOverwrite.respond(res);
+            return Ok(());
+        };
+        if overwrite && (same_entry(path, &dest.path).await || same_target(path, &dest.path).await)
+        {
+            RufileErrorCode::Forbidden
+                .respond_with(res, "Forbidden: source and destination are the same");
+            return Ok(());
+        }
+        let src_meta = match fs::metadata(path).await {
+            Ok(meta) => meta,
+            Err(_) => {
+                status_not_found(res);
+                return Ok(());
+            }
+        };
+        if src_meta.is_dir() {
+            RufileErrorCode::IsADirectory.respond(res);
+            return Ok(());
+        }
+        if self
+            .guard_root_contained(&dest.path, RootGuardMode::Target)
+            .await
+        {
             RufileErrorCode::InvalidDestination.respond(res);
             return Ok(());
         }
-
-        let overwrite = req
-            .headers()
-            .get("overwrite")
-            .map(|v| v.as_bytes() != b"F")
-            .unwrap_or(true);
-        if fs::symlink_metadata(&dest).await.is_ok() {
-            if !overwrite {
-                RufileErrorCode::DestinationExists.respond(res);
-                return Ok(());
-            }
-            if !self.args.allow_delete {
-                RufileErrorCode::DeleteDisabled.respond(res);
-                return Ok(());
-            }
+        if !overwrite && fs::symlink_metadata(&dest.path).await.is_ok() {
+            RufileErrorCode::DestinationExists.respond(res);
+            return Ok(());
         }
+        // Writing through a directory (including a symlink to one) fails with
+        // EISDIR inside fs::copy. Report it as an invalid destination instead
+        // of a server error.
+        if overwrite
+            && fs::metadata(&dest.path)
+                .await
+                .map(|meta| meta.is_dir())
+                .unwrap_or(false)
+        {
+            RufileErrorCode::InvalidDestination.respond(res);
+            return Ok(());
+        }
+        ensure_path_parent(&dest.path).await?;
 
-        ensure_path_parent(&dest).await?;
-
-        if self.args.allow_delete && overwrite {
-            fs::copy(path, &dest).await?;
+        let result = if self.args.allow_delete && overwrite {
+            fs::copy(path, &dest.path).await.map(|_| ())
         } else {
-            match copy_new_file(path, &dest).await {
-                Ok(()) => {}
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    if overwrite {
-                        RufileErrorCode::DeleteDisabled.respond(res);
-                    } else {
-                        RufileErrorCode::DestinationExists.respond(res);
-                    }
-                    return Ok(());
+            copy_new_file(path, &dest.path).await
+        };
+        match result {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if overwrite {
+                    RufileErrorCode::DeleteDisabled.respond(res);
+                } else {
+                    RufileErrorCode::DestinationExists.respond(res);
                 }
-                Err(err) => return Err(err.into()),
+                return Ok(());
             }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                if fs::metadata(path)
+                    .await
+                    .map(|meta| meta.is_dir())
+                    .unwrap_or(false)
+                {
+                    RufileErrorCode::IsADirectory.respond(res);
+                } else {
+                    RufileErrorCode::InvalidDestination.respond(res);
+                }
+                return Ok(());
+            }
+            Err(err) => return Err(err.into()),
         }
 
         status_no_content(res);
@@ -1881,7 +2038,7 @@ impl Server {
         user: Option<&str>,
         res: &mut Response,
     ) -> Result<()> {
-        let dest = match self.extract_dest(req, user, res).await {
+        let dest = match self.extract_dest(req, path, user, res).await {
             Some(dest) => dest,
             None => {
                 return Ok(());
@@ -1896,38 +2053,124 @@ impl Server {
         // parent preserves its target, but moving a directory that contains a
         // symlink can still expose the link under a new path while another
         // request is being authorized, so those moves are refused as well.
-        if self.args.auth.has_rules() && contains_symlink(path).await {
-            let is_final_symlink = fs::symlink_metadata(path)
-                .await
-                .map(|meta| meta.file_type().is_symlink())
-                .unwrap_or(false);
-            if path.parent() != dest.parent() || !is_final_symlink {
-                RufileErrorCode::Forbidden.respond_with(
-                    res,
-                    "Forbidden: cannot move symlinks when access rules are enabled",
-                );
-                return Ok(());
-            }
+        if self.args.auth.has_rules()
+            && contains_symlink(path).await
+            && (path.parent() != dest.path.parent() || !is_symlink_path(path).await)
+        {
+            RufileErrorCode::Forbidden.respond_with(
+                res,
+                "Forbidden: cannot move symlinks when access rules are enabled",
+            );
+            return Ok(());
         }
 
-        if self.guard_root_contained(&dest).await {
+        if self
+            .guard_root_contained(&dest.path, RootGuardMode::FinalSymlinkEntry)
+            .await
+        {
             RufileErrorCode::InvalidDestination.respond(res);
             return Ok(());
         }
 
-        let overwrite = req
-            .headers()
-            .get("overwrite")
-            .map(|v| v.as_bytes() != b"F")
-            .unwrap_or(true);
-        if fs::symlink_metadata(&dest).await.is_ok() && !overwrite {
+        let Some(overwrite) = parse_overwrite(req.headers()) else {
+            RufileErrorCode::InvalidOverwrite.respond(res);
+            return Ok(());
+        };
+        let dest_meta = if dest.case_rename {
+            None
+        } else {
+            fs::symlink_metadata(&dest.path).await.ok()
+        };
+        if dest_meta.is_some() && !overwrite {
+            // Report whether the destination should be treated as a
+            // directory container, following a directory symlink even
+            // though overwrite/type checks operate on the link entry.
+            let dest_is_dir = fs::metadata(&dest.path)
+                .await
+                .map(|meta| meta.is_dir())
+                .unwrap_or(false);
+            let dest_entry_is_dir = dest_meta.as_ref().is_some_and(|meta| meta.is_dir());
             RufileErrorCode::DestinationExists.respond(res);
+            res.headers_mut().insert(
+                DESTINATION_IS_DIR_HEADER,
+                HeaderValue::from_static(if dest_is_dir { "true" } else { "false" }),
+            );
+            res.headers_mut().insert(
+                DESTINATION_ENTRY_IS_DIR_HEADER,
+                HeaderValue::from_static(if dest_entry_is_dir { "true" } else { "false" }),
+            );
+            return Ok(());
+        }
+        if !dest.case_rename && same_entry(path, &dest.path).await {
+            RufileErrorCode::Forbidden
+                .respond_with(res, "Forbidden: source and destination are the same");
+            return Ok(());
+        }
+        if !dest.case_rename && symlink_targets_entry(path, &dest.path).await {
+            RufileErrorCode::Forbidden.respond_with(
+                res,
+                "Forbidden: destination is the target of the source symlink",
+            );
+            return Ok(());
+        }
+        let src_is_dir = fs::symlink_metadata(path)
+            .await
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false);
+        // A case-only rename resolves to the same directory entry as the
+        // source, so its contents belong to the source rather than to an
+        // existing destination being overwritten.
+        if let Some(dest_meta) = &dest_meta {
+            if src_is_dir != dest_meta.is_dir() {
+                RufileErrorCode::InvalidDestination.respond(res);
+                return Ok(());
+            }
+        }
+        // Renaming a directory into itself fails with EINVAL after creating
+        // any missing destination parents. Reject it before touching the
+        // filesystem so a bad destination leaves the source tree unchanged.
+        // Boundary: bind mounts/firmlinks and concurrent local symlink changes
+        // are not covered by path checks (see SECURITY.md). `create_dir_all`
+        // also still precedes `rename` for other destinations, so an unrelated
+        // failure (EXDEV, EACCES) can leave empty parents behind, without
+        // partially moving the source or overwriting any file.
+        if src_is_dir && !dest.case_rename && dest_parent_in_dir(&dest.path, path).await {
+            RufileErrorCode::Conflict
+                .respond_with(res, "Conflict: destination is inside the source directory");
             return Ok(());
         }
 
-        ensure_path_parent(&dest).await?;
+        ensure_path_parent(&dest.path).await?;
 
-        fs::rename(path, &dest).await?;
+        // A relative symlink's text resolves against its new parent after a
+        // move; if that makes it loop back to an existing regular-file
+        // destination, overwrite destroys the file. Missing or symlink
+        // destinations are intentionally allowed.
+        if !dest.case_rename && symlink_move_would_loop(path, &dest.path).await {
+            RufileErrorCode::Forbidden.respond_with(
+                res,
+                "Forbidden: destination would make the source symlink point to itself",
+            );
+            return Ok(());
+        }
+
+        match fs::rename(path, &dest.path).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                RufileErrorCode::Conflict
+                    .respond_with(res, "Conflict: destination directory is not empty");
+                return Ok(());
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                RufileErrorCode::Conflict.respond(res);
+                return Ok(());
+            }
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+                RufileErrorCode::Conflict.respond_with(res, "Conflict: invalid destination");
+                return Ok(());
+            }
+            Err(err) => return Err(err.into()),
+        }
 
         status_no_content(res);
         Ok(())
@@ -2024,12 +2267,15 @@ impl Server {
                 .join("");
             res.headers_mut()
                 .typed_insert(ContentType::from(mime_guess::mime::TEXT_HTML_UTF_8));
+            if head_only {
+                // HEAD skips listing/search, so the generated output does not
+                // represent the GET body. Omit Content-Length instead of
+                // advertising a mismatched one.
+                return Ok(());
+            }
             res.headers_mut()
                 .typed_insert(ContentLength(output.len() as u64));
             *res.body_mut() = body_full(output);
-            if head_only {
-                return Ok(());
-            }
             return Ok(());
         }
         let href = format!(
@@ -2073,16 +2319,19 @@ impl Server {
                 .replace("__INDEX_DATA__", &index_data)
         };
         res.headers_mut()
-            .typed_insert(ContentLength(output.len() as u64));
-        res.headers_mut()
             .typed_insert(CacheControl::new().with_no_cache());
         res.headers_mut().insert(
             "x-content-type-options",
             HeaderValue::from_static("nosniff"),
         );
         if head_only {
+            // HEAD skips listing/search, so the generated output does not
+            // represent the GET body. Omit Content-Length instead of
+            // advertising a mismatched one.
             return Ok(());
         }
+        res.headers_mut()
+            .typed_insert(ContentLength(output.len() as u64));
         *res.body_mut() = body_full(output);
         Ok(())
     }
@@ -2306,34 +2555,51 @@ impl Server {
         Ok(())
     }
 
-    async fn guard_root_contained(&self, path: &Path) -> bool {
+    /// Whether `path` must be rejected because it leaves the served root.
+    async fn guard_root_contained(&self, path: &Path, mode: RootGuardMode) -> bool {
         if self.args.external_symlinks {
             return false;
         }
-        let mut check_path = path.to_path_buf();
-        while fs::symlink_metadata(&check_path).await.is_err() {
-            match check_path.parent() {
-                Some(parent) => check_path = parent.to_path_buf(),
-                None => return true,
+        let root = self.args.serve_path.as_path();
+        let Some(rel) = relative_path(root, path) else {
+            return true;
+        };
+        let target = resolve_target_rel(&rel, root).await;
+        if is_symlink_path(path).await {
+            let target_exists = fs::metadata(path).await.is_ok();
+            let check_parent = match mode {
+                RootGuardMode::FinalSymlinkEntry => true,
+                RootGuardMode::CopyEntry => !target_exists,
+                RootGuardMode::Target => false,
+            };
+            if check_parent {
+                let parent_target = match rel.rsplit_once('/') {
+                    Some((parent, _)) => resolve_target_rel(parent, root).await,
+                    None => ResolvedTarget::Inside(String::new()),
+                };
+                return !matches!(parent_target, ResolvedTarget::Inside(_));
+            }
+            if !target_exists {
+                return true;
             }
         }
-        !self.is_root_contained(check_path.as_path()).await
+        !matches!(target, ResolvedTarget::Inside(_))
     }
 
     async fn is_root_contained(&self, path: &Path) -> bool {
-        fs::canonicalize(path)
-            .await
-            .ok()
-            .map(|v| v.starts_with(&self.args.serve_path))
-            .unwrap_or_default()
+        matches!(
+            resolve_target(&self.args.serve_path, path).await,
+            ResolvedTarget::Inside(_)
+        )
     }
 
     async fn extract_dest(
         &self,
         req: &HeadRequest,
+        src: &Path,
         user: Option<&str>,
         res: &mut Response,
-    ) -> Option<PathBuf> {
+    ) -> Option<DestPath> {
         let headers = req.headers();
         let dest_path = match self
             .extract_destination_header(headers)
@@ -2362,7 +2628,22 @@ impl Server {
         }
 
         let dest = match self.resolve_fs_path(&dest_path).await {
-            FsPathResolution::Found(dest) => dest,
+            FsPathResolution::Found(path) => DestPath {
+                path,
+                case_rename: false,
+            },
+            FsPathResolution::Alias if req.method().as_str() == "MOVE" => {
+                match self.resolve_case_rename(&dest_path, src).await {
+                    Some(path) => DestPath {
+                        path,
+                        case_rename: true,
+                    },
+                    None => {
+                        RufileErrorCode::Forbidden.respond(res);
+                        return None;
+                    }
+                }
+            }
             FsPathResolution::Alias => {
                 RufileErrorCode::Forbidden.respond(res);
                 return None;
@@ -2374,6 +2655,41 @@ impl Server {
         };
 
         Some(dest)
+    }
+
+    /// Resolve a MOVE destination that names the same directory entry as `src`
+    /// in the same directory, differing only by case or Unicode normalization.
+    ///
+    /// Every parent component must still match an exact directory entry so
+    /// this does not reopen alias-based authorization bypasses. The requested
+    /// spelling is returned so the rename updates the entry name.
+    async fn resolve_case_rename(&self, relative: &str, src: &Path) -> Option<PathBuf> {
+        let (parent_relative, name) = match relative.rsplit_once('/') {
+            Some((parent, name)) => (parent, name),
+            None => ("", relative),
+        };
+        if name.is_empty() || !is_valid_new_component(name) {
+            return None;
+        }
+        let parent = match self.resolve_fs_path(parent_relative).await {
+            FsPathResolution::Found(path) => path,
+            _ => return None,
+        };
+        if src.parent() != Some(parent.as_path()) {
+            return None;
+        }
+        let src_name = src.file_name()?.to_str()?;
+        if src_name == name || !names_case_equivalent(src_name, name) {
+            return None;
+        }
+        let candidate = parent.join(name);
+        if fs::symlink_metadata(&candidate).await.is_err() {
+            return None;
+        }
+        if !same_entry(src, &candidate).await {
+            return None;
+        }
+        Some(candidate)
     }
 
     fn extract_destination_header(&self, headers: &HeaderMap<HeaderValue>) -> Option<String> {
@@ -2592,7 +2908,7 @@ impl Server {
             // removed, since that only unlinks it.
             if access.perm.readwrite()
                 && !access.restricted
-                && !self.path_is_symlink(entry_path).await
+                && !is_symlink_path(entry_path).await
                 && self
                     .args
                     .auth
@@ -2621,15 +2937,6 @@ impl Server {
         }
     }
 
-    /// Whether the final component of `path` is a symbolic link. Intermediate
-    /// links are followed, since they make the path name a real target entry.
-    async fn path_is_symlink(&self, path: &Path) -> bool {
-        fs::symlink_metadata(path)
-            .await
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or_default()
-    }
-
     /// Whether `user` may perform `method` on `path`, accounting for the
     /// canonical target of any symbolic link on the way.
     async fn path_can_access(&self, path: &Path, method: &Method, user: Option<&str>) -> bool {
@@ -2647,13 +2954,25 @@ impl Server {
 
     async fn to_pathitem<P: AsRef<Path>>(&self, path: P, base_path: P) -> Result<Option<PathItem>> {
         let path = path.as_ref();
-        let (meta, meta2) = tokio::join!(fs::metadata(&path), fs::symlink_metadata(&path));
-        let (meta, meta2) = (meta?, meta2?);
-        let is_symlink = meta2.is_symlink();
+        // Fetch the target metadata only for links, in the same blocking task.
+        let entry = path.to_path_buf();
+        let (meta, is_symlink) = tokio::task::spawn_blocking(move || {
+            let meta = entry.symlink_metadata()?;
+            if meta.is_symlink() {
+                entry.metadata().map(|target| (target, true))
+            } else {
+                Ok((meta, false))
+            }
+        })
+        .await??;
         if !self.args.external_symlinks && is_symlink && !self.is_root_contained(path).await {
             return Ok(None);
         }
         let is_dir = meta.is_dir();
+        let is_file = meta.is_file();
+        if !is_dir && !is_file {
+            return Ok(None);
+        }
         let path_type = match (is_symlink, is_dir) {
             (true, true) => PathType::SymlinkDir,
             (false, true) => PathType::Dir,
@@ -2671,12 +2990,12 @@ impl Server {
                 while let Some(entry) = entries.next_entry().await? {
                     let entry_path = entry.path();
                     let base_name = get_file_name(&entry_path);
-                    let is_dir = entry
-                        .file_type()
-                        .await
-                        .map(|v| v.is_dir())
-                        .unwrap_or_default();
-                    if is_hidden(&self.args.hidden, base_name, is_dir) {
+                    let file_type = entry.file_type().await.ok();
+                    let is_dir = file_type.as_ref().is_some_and(|v| v.is_dir());
+                    let is_skipped = file_type
+                        .as_ref()
+                        .is_some_and(|v| !v.is_dir() && !v.is_file() && !v.is_symlink());
+                    if is_skipped || is_hidden(&self.args.hidden, base_name, is_dir) {
                         continue;
                     }
                     count += 1;
@@ -2715,6 +3034,7 @@ pub enum DataKind {
     Index,
     Edit,
     View,
+    New,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -2941,6 +3261,23 @@ async fn ensure_path_parent(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Parse the WebDAV `Overwrite` header (RFC 4918 section 10.6). The `T`/`F`
+/// literals are case-insensitive; any other value is rejected rather than
+/// treated as an implicit overwrite.
+fn parse_overwrite(headers: &HeaderMap) -> Option<bool> {
+    let value = match headers.get("overwrite") {
+        Some(value) => value.as_bytes(),
+        None => return Some(true),
+    };
+    if value.eq_ignore_ascii_case(b"T") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case(b"F") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Whether `path` is a symlink, or a directory containing one at any depth.
@@ -3362,10 +3699,33 @@ fn parse_upload_offset(headers: &HeaderMap<HeaderValue>, size: u64) -> Result<Op
     if value == "append" {
         return Ok(Some(size));
     }
+    if let Some(offset) = parse_explicit_append_offset(value, size) {
+        return Ok(Some(offset));
+    }
     // use the first range
     let ranges = parse_range(value, size).ok_or_else(err)?;
     let (start, _) = ranges.first().ok_or_else(err)?;
     Ok(Some(*start))
+}
+
+/// Parse `bytes=<size>-` or `bytes=<size>-<end>` as an append at EOF.
+fn parse_explicit_append_offset(value: &str, size: u64) -> Option<u64> {
+    let range = value.strip_prefix("bytes=")?;
+    if range.contains(',') {
+        return None;
+    }
+    let (start, end) = range.split_once('-')?;
+    let start: u64 = start.parse().ok()?;
+    if start != size {
+        return None;
+    }
+    if !end.is_empty() {
+        let end: u64 = end.parse().ok()?;
+        if end < start {
+            return None;
+        }
+    }
+    Some(size)
 }
 
 async fn sha256_file(path: &Path) -> Result<String> {

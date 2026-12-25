@@ -12,6 +12,144 @@ use std::os::unix::fs::symlink as symlink_file;
 #[cfg(windows)]
 use std::os::windows::fs::symlink_dir;
 
+/// Moving a file to a directory symlink with `Overwrite: F` must report the
+/// destination as a directory container so the UI appends the source name
+/// instead of replacing the link entry itself.
+#[cfg(unix)]
+#[rstest]
+fn move_file_to_directory_symlink_reports_destination_is_dir(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::create_dir(server.path().join("real-dir"))?;
+    symlink_dir("real-dir", server.path().join("linkdir"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}test.txt", server.url()))
+        .header("Destination", format!("{}linkdir", server.url()))
+        .header("Overwrite", "F")
+        .send()?;
+    assert_eq!(resp.status(), 412);
+    assert_eq!(
+        resp.headers().get("x-rufile-error-code").unwrap(),
+        "destination-exists"
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-dufs-destination-is-dir")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-dufs-destination-entry-is-dir")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
+    assert!(std::fs::symlink_metadata(server.path().join("linkdir"))?.is_symlink());
+    assert!(server.path().join("test.txt").is_file());
+
+    Ok(())
+}
+
+/// Two directory symlink entries can replace each other because the overwrite
+/// type check compares the link entries themselves, not their resolved targets.
+#[cfg(unix)]
+#[rstest]
+fn move_directory_symlink_onto_directory_symlink_replaces_entry(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::create_dir(server.path().join("real-src"))?;
+    std::fs::create_dir(server.path().join("real-dst"))?;
+    symlink_dir("real-src", server.path().join("src-link"))?;
+    symlink_dir("real-dst", server.path().join("dst-link"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}src-link", server.url()))
+        .header("Destination", format!("{}dst-link", server.url()))
+        .header("Overwrite", "F")
+        .send()?;
+    assert_eq!(resp.status(), 412);
+    assert_eq!(
+        resp.headers().get("x-rufile-error-code").unwrap(),
+        "destination-exists"
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-dufs-destination-is-dir")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-dufs-destination-entry-is-dir")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
+
+    let resp = fetch!(b"MOVE", format!("{}src-link", server.url()))
+        .header("Destination", format!("{}dst-link", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::symlink_metadata(server.path().join("src-link")).is_err());
+    assert_eq!(
+        std::fs::read_link(server.path().join("dst-link"))?,
+        std::path::PathBuf::from("real-src")
+    );
+    assert!(server.path().join("real-src").is_dir());
+    assert!(server.path().join("real-dst").is_dir());
+    Ok(())
+}
+
+/// A real directory cannot replace a directory symlink entry, so the conflict
+/// response must report the entry type separately from its resolved target.
+#[cfg(unix)]
+#[rstest]
+fn move_directory_onto_directory_symlink_rejected(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::create_dir(server.path().join("srcdir"))?;
+    std::fs::write(server.path().join("srcdir/file.txt"), "DATA")?;
+    std::fs::create_dir(server.path().join("realdir"))?;
+    symlink_dir("realdir", server.path().join("linkdir"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}srcdir", server.url()))
+        .header("Destination", format!("{}linkdir", server.url()))
+        .header("Overwrite", "F")
+        .send()?;
+    assert_eq!(resp.status(), 412);
+    assert_eq!(
+        resp.headers()
+            .get("x-dufs-destination-is-dir")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-dufs-destination-entry-is-dir")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
+
+    let resp = fetch!(b"MOVE", format!("{}srcdir", server.url()))
+        .header("Destination", format!("{}linkdir", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 400);
+    assert_eq!(
+        resp.headers().get("x-rufile-error-code").unwrap(),
+        "invalid-destination"
+    );
+    assert_eq!(
+        std::fs::read_to_string(server.path().join("srcdir/file.txt"))?,
+        "DATA"
+    );
+    assert!(std::fs::symlink_metadata(server.path().join("linkdir"))?.is_symlink());
+    assert_eq!(
+        std::fs::read_link(server.path().join("linkdir"))?,
+        std::path::PathBuf::from("realdir")
+    );
+    Ok(())
+}
+
 #[rstest]
 fn default_denies_external_symlinks(server: TestServer, tmpdir: TempDir) -> Result<(), Error> {
     // Create symlink directory "foo" to point outside the root
@@ -42,6 +180,67 @@ fn allow_all_does_not_follow_external_symlinks(
     let resp = reqwest::blocking::get(server.url())?;
     let paths = utils::retrieve_index_paths(&resp.text()?);
     assert!(!paths.contains(&format!("{dir}/")));
+    Ok(())
+}
+
+#[rstest]
+fn copy_overwrite_false_still_enforces_root_containment(
+    #[with(&["-A"])] server: TestServer,
+    tmpdir: TempDir,
+) -> Result<(), Error> {
+    std::fs::write(tmpdir.path().join("secret.txt"), "OUTSIDE")?;
+    symlink_dir(tmpdir.path(), server.path().join("foo")).expect("Couldn't create symlink");
+
+    for target in ["foo/secret.txt", "foo/missing.txt"] {
+        let resp = fetch!(b"COPY", format!("{}test.txt", server.url()))
+            .header("Destination", format!("{}{}", server.url(), target))
+            .header("Overwrite", "F")
+            .send()?;
+        assert_eq!(resp.status(), 400);
+        assert_eq!(
+            resp.headers().get("x-rufile-error-code").unwrap(),
+            "invalid-destination"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(tmpdir.path().join("secret.txt"))?,
+        "OUTSIDE"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+fn listing_uses_symlink_target_metadata(server: TestServer) -> Result<(), Error> {
+    symlink_file("test.txt", server.path().join("link"))?;
+    let resp = reqwest::blocking::get(format!("{}?json", server.url()))?;
+    assert_eq!(resp.status(), 200);
+    let value: serde_json::Value = serde_json::from_str(&resp.text()?)?;
+    let paths = value["paths"].as_array().unwrap();
+    let find = |name: &str| paths.iter().find(|item| item["name"] == name).unwrap();
+    let link = find("link");
+    let target = find("test.txt");
+    assert_eq!(link["path_type"], "SymlinkFile");
+    assert_eq!(link["size"], target["size"]);
+    assert_eq!(link["mtime"], target["mtime"]);
+    assert_eq!(link["etag"], target["etag"]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+fn copy_dangling_symlink_overwrite_false_reports_missing_source(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("missing-target", server.path().join("broken"))?;
+
+    for dest in ["copy.txt", "test.txt"] {
+        let resp = fetch!(b"COPY", format!("{}broken", server.url()))
+            .header("Destination", format!("{}{}", server.url(), dest))
+            .header("Overwrite", "F")
+            .send()?;
+        assert_eq!(resp.status(), 404);
+    }
     Ok(())
 }
 
@@ -690,5 +889,450 @@ fn listing_through_symlink_hides_denied_entries(
     let value: serde_json::Value = serde_json::from_str(&resp.text()?)?;
     assert_eq!(value["allow_upload"], false);
     assert_eq!(value["allow_delete"], false);
+    Ok(())
+}
+
+/// Two different symlink entries that point at the same target are different
+/// resources for `MOVE`; replacing one with the other must not touch the target.
+#[cfg(unix)]
+#[rstest]
+fn move_onto_symlink_alias_replaces_entry(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::write(server.path().join("target.txt"), "TARGET")?;
+    symlink_file("target.txt", server.path().join("a"))?;
+    symlink_file("target.txt", server.path().join("b"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}a", server.url()))
+        .header("Destination", format!("{}b", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::symlink_metadata(server.path().join("a")).is_err());
+    assert!(std::fs::symlink_metadata(server.path().join("b"))?.is_symlink());
+    assert_eq!(
+        std::fs::read_link(server.path().join("b"))?,
+        std::path::PathBuf::from("target.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(server.path().join("target.txt"))?,
+        "TARGET"
+    );
+    Ok(())
+}
+
+/// `MOVE` must not let a symlink overwrite the object it resolves to, which
+/// would replace the target's content with a self-referential link.
+#[cfg(unix)]
+#[rstest]
+fn move_symlink_onto_its_target_rejected(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    std::fs::write(server.path().join("b"), "TARGET")?;
+    symlink_file("b", server.path().join("a"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}a", server.url()))
+        .header("Destination", format!("{}b", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    assert_eq!(std::fs::read_to_string(server.path().join("b"))?, "TARGET");
+    assert!(std::fs::symlink_metadata(server.path().join("a"))?.is_symlink());
+    assert_eq!(
+        std::fs::read_link(server.path().join("a"))?,
+        std::path::PathBuf::from("b")
+    );
+    Ok(())
+}
+
+/// Moving a regular file onto a symlink that points to it only replaces the
+/// link entry, so it must remain allowed.
+#[cfg(unix)]
+#[rstest]
+fn move_file_onto_symlink_to_itself_allowed(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::write(server.path().join("a"), "DATA")?;
+    symlink_file("a", server.path().join("b"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}a", server.url()))
+        .header("Destination", format!("{}b", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::symlink_metadata(server.path().join("a")).is_err());
+    assert!(!std::fs::symlink_metadata(server.path().join("b"))?.is_symlink());
+    assert_eq!(std::fs::read_to_string(server.path().join("b"))?, "DATA");
+    Ok(())
+}
+
+/// `COPY` must still reject distinct symlink entries that share a target,
+/// because overwriting one would truncate the target read through the other.
+#[cfg(unix)]
+#[rstest]
+fn copy_onto_symlink_alias_rejected(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
+    std::fs::write(server.path().join("target.txt"), "TARGET")?;
+    symlink_file("target.txt", server.path().join("a"))?;
+    symlink_file("target.txt", server.path().join("b"))?;
+
+    let resp = fetch!(b"COPY", format!("{}a", server.url()))
+        .header("Destination", format!("{}b", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    assert_eq!(
+        std::fs::read_to_string(server.path().join("target.txt"))?,
+        "TARGET"
+    );
+    Ok(())
+}
+
+/// A dangling symlink is still an entry; moving it onto itself must be rejected
+/// instead of turning into a successful no-op `rename`.
+#[cfg(unix)]
+#[rstest]
+fn move_dangling_symlink_onto_itself_rejected(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("missing", server.path().join("broken"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}broken", server.url()))
+        .header("Destination", format!("{}broken", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    assert!(std::fs::symlink_metadata(server.path().join("broken"))?.is_symlink());
+
+    let resp = fetch!(b"COPY", format!("{}broken", server.url()))
+        .header("Destination", format!("{}broken", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    assert!(std::fs::symlink_metadata(server.path().join("broken"))?.is_symlink());
+    Ok(())
+}
+
+/// A case-only rename of a dangling symlink is valid on case-insensitive
+/// filesystems, where destination resolution sees the same entry as an alias.
+#[cfg(unix)]
+#[rstest]
+fn move_dangling_symlink_case_only_rename(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("missing", server.path().join("broken"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}broken", server.url()))
+        .header("Destination", format!("{}BROKEN", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    let names: Vec<String> = std::fs::read_dir(server.path())?
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().any(|name| name == "BROKEN"));
+    assert!(!names.iter().any(|name| name == "broken"));
+    Ok(())
+}
+
+/// Dangling symlinks are entries for MOVE/DELETE/COPY, but methods that need a
+/// readable target must still treat them as missing.
+#[cfg(unix)]
+#[rstest]
+fn dangling_symlink_target_dependent_methods(
+    #[with(&["--external-symlinks", "-A"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("missing", server.path().join("broken"))?;
+    let url = format!("{}broken", server.url());
+
+    let resp = fetch!(b"PATCH", &url)
+        .header("X-Update-Range", "append")
+        .body("data")
+        .send()?;
+    assert_eq!(resp.status(), 404);
+    let resp = fetch!(b"PATCH", &url)
+        .header("X-Update-Range", "bytes=0-")
+        .body("data")
+        .send()?;
+    assert_eq!(resp.status(), 404);
+    let resp = fetch!(b"PATCH", &url).body("data").send()?;
+    assert_eq!(resp.status(), 404);
+    let resp = fetch!(b"PROPPATCH", &url).send()?;
+    assert_eq!(resp.status(), 404);
+    let resp = fetch!(b"UNLOCK", &url).send()?;
+    assert_eq!(resp.status(), 404);
+    let resp = fetch!(b"MKCOL", &url).send()?;
+    assert_eq!(resp.status(), 405);
+    assert!(std::fs::symlink_metadata(server.path().join("broken"))?.is_symlink());
+    Ok(())
+}
+
+/// A symlink loop is still an existing directory entry; MKCOL must reject it
+/// as already existing instead of failing inside `create_dir_all`.
+#[cfg(unix)]
+#[rstest]
+fn mkcol_on_symlink_loop_rejected(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("loop", server.path().join("loop"))?;
+
+    let resp = fetch!(b"MKCOL", format!("{}loop", server.url())).send()?;
+    assert_eq!(resp.status(), 405);
+    assert!(std::fs::symlink_metadata(server.path().join("loop"))?.is_symlink());
+    Ok(())
+}
+
+/// A dangling symlink is still an existing final entry in the default
+/// configuration; MKCOL must not dereference it into a missing path.
+#[cfg(unix)]
+#[rstest]
+fn mkcol_on_dangling_symlink_rejected(
+    #[with(&["--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("missing", server.path().join("broken"))?;
+
+    let resp = fetch!(b"MKCOL", format!("{}broken", server.url())).send()?;
+    assert_eq!(resp.status(), 405);
+    assert!(std::fs::symlink_metadata(server.path().join("broken"))?.is_symlink());
+    Ok(())
+}
+
+/// Renaming a directory over a dangling symlink fails with ENOTDIR on Unix;
+/// reject it as an invalid destination instead of returning a server error.
+#[cfg(unix)]
+#[rstest]
+fn move_dir_onto_dangling_symlink_rejected(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::create_dir(server.path().join("srcdir"))?;
+    std::fs::write(server.path().join("srcdir/file.txt"), "DATA")?;
+    symlink_file("missing", server.path().join("broken"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}srcdir", server.url()))
+        .header("Destination", format!("{}broken", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 400);
+    assert!(server.path().join("srcdir/file.txt").is_file());
+    assert!(std::fs::symlink_metadata(server.path().join("broken"))?.is_symlink());
+    Ok(())
+}
+
+/// MKCOL must distinguish an existing final entry from an unusable ancestor.
+/// A dangling symlink or non-directory ancestor conflicts instead of returning
+/// AlreadyExists for a path that does not exist.
+#[cfg(unix)]
+#[rstest]
+fn mkcol_with_unusable_ancestor_conflict(
+    #[with(&["--external-symlinks", "--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("missing", server.path().join("broken"))?;
+    std::fs::write(server.path().join("file"), "DATA")?;
+
+    let resp = fetch!(b"MKCOL", format!("{}broken/child", server.url())).send()?;
+    assert_eq!(resp.status(), 409);
+    assert!(std::fs::symlink_metadata(server.path().join("broken/child")).is_err());
+
+    let resp = fetch!(b"MKCOL", format!("{}file/child", server.url())).send()?;
+    assert_eq!(resp.status(), 409);
+
+    let resp = fetch!(b"MKCOL", format!("{}new/child", server.url())).send()?;
+    assert_eq!(resp.status(), 201);
+    assert!(server.path().join("new/child").is_dir());
+    Ok(())
+}
+
+/// The new-file editor must not be opened for an existing dangling symlink or
+/// through a dangling symlink ancestor, while a valid directory symlink remains
+/// usable as an ancestor.
+#[cfg(unix)]
+#[rstest]
+fn new_file_editor_rejects_dangling_symlink_paths(
+    #[with(&["--external-symlinks", "--allow-upload"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("missing", server.path().join("broken"))?;
+    std::fs::create_dir(server.path().join("target"))?;
+    symlink_dir("target", server.path().join("link"))?;
+
+    let resp = fetch!(b"GET", format!("{}broken?edit&new", server.url())).send()?;
+    assert_eq!(resp.status(), 404);
+
+    let resp = fetch!(b"GET", format!("{}broken/child?edit&new", server.url())).send()?;
+    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.headers().get("x-rufile-error-code").unwrap(), "conflict");
+
+    let resp = fetch!(b"HEAD", format!("{}broken?edit&new", server.url())).send()?;
+    assert_eq!(resp.status(), 404);
+
+    let resp = fetch!(b"GET", format!("{}link/child?edit&new", server.url())).send()?;
+    assert_eq!(resp.status(), 200);
+    let json = utils::retrieve_json(&resp.text()?).unwrap();
+    assert_eq!(json["kind"].as_str(), Some("New"));
+
+    let resp = fetch!(b"HEAD", format!("{}link/child?edit&new", server.url())).send()?;
+    assert_eq!(resp.status(), 200);
+    Ok(())
+}
+
+/// A symlink moved across directories may change its relative target. If it
+/// starts pointing outside the root, it is still an entry that DELETE can
+/// remove without touching the external target.
+#[cfg(unix)]
+#[rstest]
+fn moved_external_symlink_can_be_deleted(
+    #[with(&["-A"])] server: TestServer,
+    tmpdir: TempDir,
+) -> Result<(), Error> {
+    let secret = tmpdir.path().join("secret.txt");
+    std::fs::write(&secret, "SECRET")?;
+    let tmp_name = tmpdir.path().file_name().unwrap().to_str().unwrap();
+    std::fs::create_dir(server.path().join("move-src"))?;
+    symlink_file(
+        format!("../{tmp_name}/secret.txt"),
+        server.path().join("move-src/link"),
+    )?;
+    assert!(std::fs::metadata(server.path().join("move-src/link")).is_err());
+
+    let resp = fetch!(b"MOVE", format!("{}move-src/link", server.url()))
+        .header("Destination", format!("{}link", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::metadata(server.path().join("link")).is_ok());
+
+    let resp = reqwest::blocking::get(format!("{}link", server.url()))?;
+    assert_eq!(resp.status(), 404);
+
+    let resp = fetch!(b"DELETE", format!("{}link", server.url())).send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::symlink_metadata(server.path().join("link")).is_err());
+    assert_eq!(std::fs::read_to_string(&secret)?, "SECRET");
+    Ok(())
+}
+
+/// Moving a relative symlink to another directory can make its text resolve
+/// back to the destination itself, overwriting a regular file with a loop.
+#[cfg(unix)]
+#[rstest]
+fn move_relative_symlink_to_redirected_target_rejected(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::create_dir(server.path().join("a"))?;
+    std::fs::create_dir(server.path().join("b"))?;
+    std::fs::write(server.path().join("a/target.txt"), "ORIGINAL")?;
+    std::fs::write(server.path().join("b/target.txt"), "VICTIM")?;
+    symlink_file("target.txt", server.path().join("a/link"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}a/link", server.url()))
+        .header("Destination", format!("{}b/target.txt", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    assert_eq!(
+        std::fs::read_to_string(server.path().join("b/target.txt"))?,
+        "VICTIM"
+    );
+    assert!(std::fs::symlink_metadata(server.path().join("a/link"))?.is_symlink());
+    assert_eq!(
+        std::fs::read_link(server.path().join("a/link"))?,
+        std::path::PathBuf::from("target.txt")
+    );
+    Ok(())
+}
+
+/// Reaching the destination entry in an intermediate component also loops
+/// once `dest` holds the link itself: resolving `b/x` fails with `ENOTDIR`
+/// before the move (since `b` is a regular file), but loops with `ELOOP`
+/// afterwards.
+#[cfg(unix)]
+#[rstest]
+fn move_symlink_child_text_onto_file_target_rejected(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::write(server.path().join("b"), "VICTIM")?;
+    symlink_file("b/x", server.path().join("a"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}a", server.url()))
+        .header("Destination", format!("{}b", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 403);
+    assert_eq!(std::fs::read_to_string(server.path().join("b"))?, "VICTIM");
+    assert!(std::fs::symlink_metadata(server.path().join("a"))?.is_symlink());
+    assert_eq!(
+        std::fs::read_link(server.path().join("a"))?,
+        std::path::PathBuf::from("b/x")
+    );
+    Ok(())
+}
+
+/// A symlink whose text would resolve to a nonexistent destination is only
+/// creating a loop at an unused path, not destroying regular file contents;
+/// this guard intentionally leaves it allowed.
+#[cfg(unix)]
+#[rstest]
+fn move_dangling_symlink_onto_unused_path_allowed(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    symlink_file("b", server.path().join("a"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}a", server.url()))
+        .header("Destination", format!("{}b", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::symlink_metadata(server.path().join("a")).is_err());
+    assert!(std::fs::symlink_metadata(server.path().join("b"))?.is_symlink());
+    Ok(())
+}
+
+/// Replacing a symlink entry at the destination only replaces that link entry;
+/// the final target's contents stay intact, matching #850's semantics.
+#[cfg(unix)]
+#[rstest]
+fn move_symlink_chain_onto_next_hop_replaces_link_entry_only(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::write(server.path().join("c"), "DATA")?;
+    symlink_file("c", server.path().join("b"))?;
+    symlink_file("b", server.path().join("a"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}a", server.url()))
+        .header("Destination", format!("{}b", server.url()))
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::symlink_metadata(server.path().join("a")).is_err());
+    assert!(std::fs::symlink_metadata(server.path().join("b"))?.is_symlink());
+    assert_eq!(
+        std::fs::read_link(server.path().join("b"))?,
+        std::path::PathBuf::from("b")
+    );
+    assert_eq!(std::fs::read_to_string(server.path().join("c"))?, "DATA");
+    Ok(())
+}
+
+/// Moving a directory under a symlink to an unrelated sibling directory is
+/// not a self-move and must not be blocked by the containment check.
+#[cfg(unix)]
+#[rstest]
+fn move_directory_under_sibling_symlink_allowed(
+    #[with(&["-A"])] server: TestServer,
+) -> Result<(), Error> {
+    std::fs::create_dir(server.path().join("realdir"))?;
+    std::fs::write(server.path().join("realdir/file.txt"), "data")?;
+    std::fs::create_dir(server.path().join("other"))?;
+    symlink_dir("other", server.path().join("sibling_link"))?;
+
+    let resp = fetch!(b"MOVE", format!("{}realdir", server.url()))
+        .header(
+            "Destination",
+            format!("{}sibling_link/sub/dir", server.url()),
+        )
+        .header("Overwrite", "T")
+        .send()?;
+    assert_eq!(resp.status(), 204);
+    assert!(std::fs::symlink_metadata(server.path().join("realdir")).is_err());
+    assert_eq!(
+        std::fs::read_to_string(server.path().join("other/sub/dir/file.txt"))?,
+        "data"
+    );
     Ok(())
 }

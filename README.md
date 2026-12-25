@@ -140,7 +140,6 @@ Options:
   -a, --auth <rules>              Add auth roles, e.g. user:pass@/dir1:rw,/dir2
       --local-auth                Use local system accounts (login page + sessions) to guard
                                   /admin and write operations
-      --tokengen-secret <secret>  Secret used to sign share tokens; random per start if omitted
   -A, --allow-all                 Allow all operations
       --allow-upload              Allow upload files/folders
       --allow-delete              Allow delete files/folders
@@ -178,7 +177,6 @@ All options can be set using environment variables prefixed with `RUFILE_`:
     --hidden <value>        RUFILE_HIDDEN=tmp,*.log,*.lock
 -a, --auth <rules>          RUFILE_AUTH="admin:admin@/:rw|@/"
     --local-auth            RUFILE_LOCAL_AUTH=true
-    --tokengen-secret ...   RUFILE_TOKENGEN_SECRET=...
 -A, --allow-all             RUFILE_ALLOW_ALL=true
     --allow-upload          RUFILE_ALLOW_UPLOAD=true
     --allow-delete          RUFILE_ALLOW_DELETE=true
@@ -215,8 +213,7 @@ hidden:
 auth:
   - admin:admin@/:rw
   - user:pass@/src:rw,/share
-  - '@/'
-tokengen-secret: change-me-to-a-long-random-string
+  - '@/'  # According to the YAML spec, quoting is required.
 local-auth: true
 allow-all: false
 allow-upload: true
@@ -228,6 +225,8 @@ set:
   order: asc
   token-expiration: 3d
   digest-auth-timeout: 1h
+  tokengen-secret: change-me-to-a-long-random-string
+  nonce-secret: change-me-to-another-long-random-string
   upload-concurrency: 1
   edit-max-size: 4m
   resumable-upload-min-size: 20m
@@ -246,6 +245,34 @@ client side and verifies every SHA-256 hash:
 ```sh
 cargo test --test integrity
 ```
+
+## Advanced settings
+
+| key | default | description |
+| --- | --- | --- |
+| `sort` | `name` | Default directory listing sort: `name`, `mtime`, `size` |
+| `order` | `asc` | Default directory listing order: `asc`, `desc` |
+| `token-expiration` | `3d` | Share token expiration time |
+| `digest-auth-timeout` | `1h` | Digest auth nonce timeout |
+| `tokengen-secret` | none | Share token signing secret; random per start if omitted |
+| `nonce-secret` | none | Digest auth nonce signing secret; random per start if omitted |
+| `upload-concurrency` | `1` | Max concurrent browser uploads |
+| `edit-max-size` | `4m` | Max editable text file size |
+| `resumable-upload-min-size` | `20m` | Min size to retain failed uploads for resuming |
+| `search-max-results` | `0` | Max search results returned; `0` for unlimited |
+| `search-max-entries` | `0` | Max directory entries visited by a search; `0` for unlimited |
+| `search-timeout` | `0` | Max search duration; `0` for unlimited |
+| `max-connections` | `1024` | Max simultaneous connections across all listeners; `0` for unlimited |
+| `header-read-timeout` | `30s` | Max duration to detect protocol and read HTTP/1 request headers; `0` to disable |
+| `tls-handshake-timeout` | `10s` | Max duration of TLS handshake; `0` to disable |
+
+Durations use units `ms`/`s`/`m`/`h`/`d` and may be combined, e.g. `3d`, `8h`, `5m30s`.
+Sizes use units `b`/`k`/`m`/`g`/`t` (1024-based), e.g. `4m`, `20m`, `1g`.
+Search limits are disabled by default. When a configured limit is reached, the search stops immediately and responses mark the result as possibly incomplete (`search_truncated` / `search_truncated_reason` in JSON and embedded page data, `X-Rufile-Search-Truncated` header, and a notice in the UI).
+
+Advanced keys must be placed under `set:` in the configuration file; using them as top-level keys is reported as an error.
+
+Request query parameters such as `?sort=size&order=desc` still override the configured sort default for that request.
 
 ## License
 

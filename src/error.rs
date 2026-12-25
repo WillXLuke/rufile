@@ -7,6 +7,16 @@ use hyper::StatusCode;
 /// Response header carrying the machine-readable error reason.
 pub const ERROR_CODE_HEADER: &str = "x-rufile-error-code";
 
+/// Response header on `destination-exists` for `MOVE`, indicating whether the
+/// existing destination resolves to a directory (following symlinks) and
+/// should be treated as a directory container.
+pub const DESTINATION_IS_DIR_HEADER: &str = "x-dufs-destination-is-dir";
+
+/// Response header on `destination-exists` for `MOVE`, indicating whether the
+/// destination entry itself is a directory (not following symlinks), matching
+/// the type check used when overwriting.
+pub const DESTINATION_ENTRY_IS_DIR_HEADER: &str = "x-dufs-destination-entry-is-dir";
+
 /// Machine-readable reason for an error response.
 ///
 /// Several different situations share the same HTTP status code (for example
@@ -24,6 +34,8 @@ pub enum RufileErrorCode {
     InvalidUploadOffset,
     InvalidDepth,
     InvalidDestination,
+    InvalidOverwrite,
+    PartialPutNotSupported,
     // 403
     Forbidden,
     ReadonlyDescendant,
@@ -38,6 +50,8 @@ pub enum RufileErrorCode {
     MissingUploadOffset,
     AlreadyExists,
     MethodNotAllowed,
+    // 409
+    Conflict,
     // 412
     PreconditionFailed,
     DestinationExists,
@@ -52,6 +66,8 @@ impl RufileErrorCode {
             InvalidUploadOffset => "invalid-upload-offset",
             InvalidDepth => "invalid-depth",
             InvalidDestination => "invalid-destination",
+            InvalidOverwrite => "invalid-overwrite",
+            PartialPutNotSupported => "partial-put-not-supported",
             Forbidden => "forbidden",
             ReadonlyDescendant => "readonly-descendant",
             UploadDisabled => "upload-disabled",
@@ -63,6 +79,7 @@ impl RufileErrorCode {
             MissingUploadOffset => "missing-upload-offset",
             AlreadyExists => "already-exists",
             MethodNotAllowed => "method-not-allowed",
+            Conflict => "conflict",
             PreconditionFailed => "precondition-failed",
             DestinationExists => "destination-exists",
         }
@@ -71,15 +88,19 @@ impl RufileErrorCode {
     pub const fn status(self) -> StatusCode {
         use RufileErrorCode::*;
         match self {
-            InvalidPath | InvalidUploadOffset | InvalidDepth | InvalidDestination => {
-                StatusCode::BAD_REQUEST
-            }
+            InvalidPath
+            | InvalidUploadOffset
+            | InvalidDepth
+            | InvalidDestination
+            | InvalidOverwrite
+            | PartialPutNotSupported => StatusCode::BAD_REQUEST,
             Forbidden | ReadonlyDescendant | UploadDisabled | DeleteDisabled | HashDisabled
             | IsADirectory | InternalError => StatusCode::FORBIDDEN,
             ArchiveDisabled => StatusCode::NOT_FOUND,
             MissingUploadOffset | AlreadyExists | MethodNotAllowed => {
                 StatusCode::METHOD_NOT_ALLOWED
             }
+            Conflict => StatusCode::CONFLICT,
             PreconditionFailed | DestinationExists => StatusCode::PRECONDITION_FAILED,
         }
     }
@@ -92,6 +113,8 @@ impl RufileErrorCode {
             InvalidUploadOffset => "Invalid X-Update-Range Header",
             InvalidDepth => "Invalid depth: only 0 and 1 are allowed.",
             InvalidDestination => "Invalid Destination",
+            InvalidOverwrite => "Invalid Overwrite header",
+            PartialPutNotSupported => "Partial PUT is not supported",
             Forbidden => "Forbidden",
             ReadonlyDescendant => "Forbidden: the target directory contains read-only entries",
             UploadDisabled => "Forbidden: upload is disabled",
@@ -102,6 +125,7 @@ impl RufileErrorCode {
             ArchiveDisabled => "Not Found",
             MissingUploadOffset => "",
             AlreadyExists => "Already exists",
+            Conflict => "Conflict",
             MethodNotAllowed | PreconditionFailed | DestinationExists => "",
         }
     }
@@ -130,11 +154,13 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         use RufileErrorCode::*;
-        const ALL: [RufileErrorCode; 17] = [
+        const ALL: [RufileErrorCode; 20] = [
             InvalidPath,
             InvalidUploadOffset,
             InvalidDepth,
             InvalidDestination,
+            InvalidOverwrite,
+            PartialPutNotSupported,
             Forbidden,
             ReadonlyDescendant,
             UploadDisabled,
@@ -146,6 +172,7 @@ mod tests {
             MissingUploadOffset,
             AlreadyExists,
             MethodNotAllowed,
+            Conflict,
             PreconditionFailed,
             DestinationExists,
         ];
